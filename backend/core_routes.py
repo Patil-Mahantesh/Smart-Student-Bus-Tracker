@@ -3,7 +3,7 @@ import sqlite3
 from flask import Blueprint, g, jsonify, request
 
 from auth import role_required, token_required
-from database import get_connection
+from database import ensure_route_institution_stops, get_connection
 from domain_service import (
     DomainValidationError,
     create_attendance,
@@ -455,6 +455,7 @@ def post_route():
         connection = get_connection()
         try:
             cursor = connection.execute("INSERT INTO routes (route_name, route_code, description, is_active) VALUES (?, ?, ?, ?)", (route_name, route_code, data.get("description"), data.get("is_active", 1)))
+            ensure_route_institution_stops(connection, cursor.lastrowid)
             connection.commit()
             return row_response(dict(connection.execute("SELECT * FROM routes WHERE id = ?", (cursor.lastrowid,)).fetchone())), 201
         finally:
@@ -520,10 +521,24 @@ def post_stop(route_id):
         stop_name = require_text(data, "stop_name")
         latitude, longitude = validate_coordinates(data.get("latitude"), data.get("longitude"))
         stop_order = require_id(data, "stop_order")
+        existing_stops = connection.execute(
+            """
+            SELECT id FROM stops
+            WHERE route_id = ? AND stop_order >= ?
+            ORDER BY stop_order DESC, id DESC
+            """,
+            (route_id, stop_order),
+        ).fetchall()
+        for existing_stop in existing_stops:
+            connection.execute(
+                "UPDATE stops SET stop_order = stop_order + 1 WHERE id = ?",
+                (existing_stop["id"],),
+            )
         cursor = connection.execute(
             "INSERT INTO stops (route_id, stop_name, latitude, longitude, stop_order, scheduled_pickup_time, scheduled_drop_time, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (route_id, stop_name, latitude, longitude, stop_order, data.get("scheduled_pickup_time"), data.get("scheduled_drop_time"), data.get("is_active", 1)),
         )
+        ensure_route_institution_stops(connection, route_id)
         connection.commit()
         return row_response(dict(connection.execute("SELECT * FROM stops WHERE id = ?", (cursor.lastrowid,)).fetchone())), 201
     except Exception as error:
@@ -558,6 +573,7 @@ def patch_stop(stop_id):
             raise DomainValidationError("At least one stop field is required", "NO_UPDATE_FIELDS")
         values.append(stop_id)
         connection.execute(f"UPDATE stops SET {', '.join(fields)} WHERE id = ?", values)
+        ensure_route_institution_stops(connection, stop["route_id"])
         connection.commit()
         return row_response(dict(connection.execute("SELECT * FROM stops WHERE id = ?", (stop_id,)).fetchone()))
     except Exception as error:

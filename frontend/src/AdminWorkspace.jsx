@@ -288,6 +288,8 @@ export default function AdminWorkspace({
     useState(false);
 
   const [selectedBusId, setSelectedBusId] = useState("");
+  const [selectedAttendanceBus, setSelectedAttendanceBus] =
+    useState(null);
 
   const [busLocationDetails, setBusLocationDetails] =
     useState(busLocation || null);
@@ -381,15 +383,19 @@ export default function AdminWorkspace({
           }
 
           case "attendance": {
-            const data = await adminRequest(
-              `/api/admin/attendance?date=${encodeURIComponent(
-                attendanceDate
-              )}`,
-              token
-            );
+            const [data, busData] = await Promise.all([
+              adminRequest(
+                `/api/admin/attendance?date=${encodeURIComponent(
+                  attendanceDate
+                )}`,
+                token
+              ),
+              adminRequest("/api/admin/buses", token),
+            ]);
 
             if (!cancelled) {
               setAttendance(data.attendance || []);
+              setBuses(busData.buses || []);
             }
 
             break;
@@ -601,9 +607,14 @@ export default function AdminWorkspace({
         record.student_code,
         record.class_name,
         record.bus_number,
+        record.registration_number,
+        record.route_name,
         record.driver_name,
         record.status,
         record.attendance_type,
+        record.method,
+        record.pickup_stop_name,
+        record.drop_stop_name,
       ]
         .filter(Boolean)
         .join(" ")
@@ -611,6 +622,87 @@ export default function AdminWorkspace({
         .includes(text)
     );
   }, [attendance, query]);
+
+  const attendanceBusGroups = useMemo(() => {
+    const groups = buses.map((bus) => ({
+      key: `bus-${bus.id}`,
+      label:
+        bus.bus_number ||
+        bus.registration_number ||
+        `Bus ${bus.id}`,
+      bus,
+      records: [],
+    }));
+    const groupByBusId = new Map(
+      groups.map((group) => [String(group.bus.id), group])
+    );
+    const groupByBusLabel = new Map();
+
+    groups.forEach((group) => {
+      [group.bus.bus_number, group.bus.registration_number]
+        .filter(Boolean)
+        .forEach((label) => {
+          groupByBusLabel.set(String(label).trim().toLowerCase(), group);
+        });
+    });
+
+    const otherGroups = new Map();
+    const unassignedGroup = {
+      key: "unassigned",
+      label: "Unassigned bus",
+      bus: null,
+      records: [],
+    };
+
+    matchingAttendance.forEach((record) => {
+      const busId = record.bus_id == null
+        ? null
+        : String(record.bus_id);
+      const busLabel = String(record.bus_number || "").trim();
+      const normalizedLabel = busLabel.toLowerCase();
+      let group = busId
+        ? groupByBusId.get(busId)
+        : null;
+
+      if (!group && normalizedLabel) {
+        group = groupByBusLabel.get(normalizedLabel);
+      }
+
+      if (!group && !busId && !normalizedLabel) {
+        group = unassignedGroup;
+      }
+
+      if (!group && normalizedLabel) {
+        group = otherGroups.get(normalizedLabel);
+        if (!group) {
+          group = {
+            key: `recorded-bus-${normalizedLabel}`,
+            label: busLabel,
+            bus: {
+              driver_name: record.driver_name,
+              route_name: record.route_name,
+            },
+            records: [],
+          };
+          otherGroups.set(normalizedLabel, group);
+        }
+      }
+
+      group.records.push(record);
+    });
+
+    const allGroups = [...groups, ...otherGroups.values()];
+    if (unassignedGroup.records.length) {
+      allGroups.push(unassignedGroup);
+    }
+
+    return allGroups.sort((first, second) =>
+      first.label.localeCompare(second.label, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      })
+    );
+  }, [buses, matchingAttendance]);
 
   const matchingNotifications = useMemo(() => {
     const text = query.trim().toLowerCase();
@@ -1745,73 +1837,187 @@ export default function AdminWorkspace({
             </div>
           </div>
 
-          <Table
-            headers={[
-              "STUDENT",
-              "CLASS",
-              "DATE",
-              "TYPE",
-              "STATUS",
-              "BUS / ROUTE",
-              "METHOD",
-              "TIME",
-            ]}
-            isEmpty={!matchingAttendance.length && !loading}
-            emptyTitle="No attendance for this date"
-            emptyDetail="Try another date or review the Driver attendance flow."
-          >
-            {matchingAttendance.map((record) => (
-              <tr key={record.id}>
-                <td>
-                  <strong>
-                    {record.student_name || "Student"}
-                  </strong>
+          {attendanceBusGroups.length ? (
+            <div className="adm-attendance-bus-grid">
+              {attendanceBusGroups.map((group) => {
+                const presentCount = group.records.filter(
+                  (record) =>
+                    String(record.status).toUpperCase() === "PRESENT"
+                ).length;
+                const pickupCount = group.records.filter(
+                  (record) =>
+                    String(record.attendance_type).toUpperCase() === "PICKUP"
+                ).length;
+                const dropCount = group.records.filter(
+                  (record) =>
+                    String(record.attendance_type).toUpperCase() === "DROP"
+                ).length;
 
-                  <small className="adm-subcell">
-                    {record.student_code ||
-                      `ID ${record.student_id}`}
-                  </small>
-                </td>
-
-                <td>{record.class_name || "—"}</td>
-                <td>{record.attendance_date || "—"}</td>
-                <td>{record.attendance_type || "—"}</td>
-
-                <td>
-                  <StatusChip
-                    variant={
-                      String(record.status).toLowerCase() ===
-                      "present"
-                        ? "success"
-                        : String(record.status).toLowerCase() ===
-                            "absent"
-                          ? "danger"
-                          : "neutral"
-                    }
+                return (
+                  <button
+                    className="adm-attendance-bus-card"
+                    key={group.key}
+                    type="button"
+                    onClick={() => setSelectedAttendanceBus(group)}
                   >
-                    {record.status || "—"}
-                  </StatusChip>
-                </td>
+                    <span className="adm-attendance-bus-card-top">
+                      <span>🚌 BUS</span>
+                      <span>{group.records.length} records</span>
+                    </span>
+                    <strong>{group.label}</strong>
+                    <span className="adm-attendance-bus-route">
+                      {group.bus?.route_name ||
+                        group.records[0]?.route_name ||
+                        "No route assigned"}
+                    </span>
+                    <span className="adm-attendance-bus-summary">
+                      {presentCount} present · {group.records.length - presentCount} absent/pending
+                    </span>
+                    <span className="adm-attendance-bus-summary">
+                      {pickupCount} pickup · {dropCount} drop
+                    </span>
+                    <span className="adm-attendance-bus-action">
+                      Click to view attendance
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            !loading && (
+              <EmptyState
+                title="No attendance records"
+                detail="No buses or attendance records were found for this date."
+              />
+            )
+          )}
 
-                <td>
-                  {[
-                    record.bus_number,
-                    record.route_name,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || "—"}
-                </td>
+          {selectedAttendanceBus && (
+            <div className="adm-attendance-overlay">
+              <section
+                className="adm-attendance-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="adm-attendance-dialog-title"
+              >
+                <header className="adm-attendance-dialog-header">
+                  <div>
+                    <p className="adm-attendance-dialog-eyebrow">
+                      BUS ATTENDANCE · {attendanceDate}
+                    </p>
+                    <h3 id="adm-attendance-dialog-title">
+                      {selectedAttendanceBus.label}
+                    </h3>
+                    <p>
+                      {[
+                        selectedAttendanceBus.bus?.route_name ||
+                          selectedAttendanceBus.records[0]?.route_name,
+                        selectedAttendanceBus.bus?.driver_name ||
+                          selectedAttendanceBus.records[0]?.driver_name,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "Route or driver not assigned"}
+                    </p>
+                  </div>
+                  <button
+                    className="adm-attendance-dialog-close"
+                    type="button"
+                    aria-label="Close bus attendance"
+                    onClick={() => setSelectedAttendanceBus(null)}
+                  >
+                    ×
+                  </button>
+                </header>
 
-                <td>{record.method || "—"}</td>
-
-                <td>
-                  {record.recognized_at ||
-                    record.recorded_at ||
-                    "—"}
-                </td>
-              </tr>
-            ))}
-          </Table>
+                <div className="adm-attendance-dialog-list">
+                  {selectedAttendanceBus.records.length ? (
+                    selectedAttendanceBus.records.map((record) => (
+                      <article
+                        className="adm-attendance-record"
+                        key={record.id}
+                      >
+                        <div className="adm-attendance-record-heading">
+                          <div>
+                            <strong>
+                              {record.student_name || "Student"}
+                            </strong>
+                            <small>
+                              {record.student_code ||
+                                `ID ${record.student_id}`}
+                              {record.class_name
+                                ? ` · ${record.class_name}`
+                                : ""}
+                            </small>
+                          </div>
+                          <StatusChip
+                            variant={
+                              String(record.status).toLowerCase() ===
+                              "present"
+                                ? "success"
+                                : String(record.status).toLowerCase() ===
+                                    "absent"
+                                  ? "danger"
+                                  : "neutral"
+                            }
+                          >
+                            {record.status || "—"}
+                          </StatusChip>
+                        </div>
+                        <div className="adm-attendance-record-details">
+                          <span>
+                            <strong>Bus</strong>
+                            {record.bus_number ||
+                              record.registration_number ||
+                              "Unassigned"}
+                          </span>
+                          <span>
+                            <strong>Route</strong>
+                            {record.route_name || "—"}
+                          </span>
+                          <span>
+                            <strong>Type</strong>
+                            {record.attendance_type || "—"}
+                          </span>
+                          <span>
+                            <strong>Pickup stop</strong>
+                            {record.pickup_stop_name || "—"}
+                          </span>
+                          <span>
+                            <strong>Drop stop</strong>
+                            {record.drop_stop_name || "—"}
+                          </span>
+                          <span>
+                            <strong>Method</strong>
+                            {record.method || "—"}
+                          </span>
+                          <span>
+                            <strong>Time</strong>
+                            {record.recognized_at ||
+                              record.recorded_at ||
+                              "—"}
+                          </span>
+                          <span>
+                            <strong>Confidence</strong>
+                            {record.confidence != null
+                              ? `${Math.round(Number(record.confidence) * 100)}%`
+                              : "—"}
+                          </span>
+                          <span>
+                            <strong>Driver</strong>
+                            {record.driver_name || "—"}
+                          </span>
+                        </div>
+                      </article>
+                    ))
+                  ) : (
+                    <p className="adm-attendance-empty">
+                      No attendance records for this bus on this date.
+                    </p>
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
         </div>
       )}
 

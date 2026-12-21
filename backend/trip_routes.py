@@ -1,10 +1,14 @@
+import logging
+
 from flask import Blueprint, request, jsonify, g
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 from database import get_connection
 from auth import role_required
 
+
+logger = logging.getLogger(__name__)
+INDIA_TIME = timezone(timedelta(hours=5, minutes=30))
 
 trip_bp = Blueprint(
     "trip",
@@ -103,7 +107,7 @@ def start_trip():
                 "trip_id": active_trip["id"]
             }), 409
 
-        trip_date = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+        trip_date = datetime.now(INDIA_TIME).date().isoformat()
         cursor = connection.execute(
             """
             INSERT INTO trips
@@ -128,9 +132,14 @@ def start_trip():
     except (TypeError, ValueError):
         connection.rollback()
         return jsonify({"success": False, "message": "Invalid bus or route assignment."}), 400
-    except Exception as error:
+    except Exception:
+        logger.exception("Trip start request failed")
         connection.rollback()
-        return jsonify({"success": False, "message": "Failed to start trip", "error": str(error)}), 500
+        return jsonify({
+            "success": False,
+            "message": "Failed to start trip",
+            "error": "INTERNAL_ERROR",
+        }), 500
     finally:
         connection.close()
 

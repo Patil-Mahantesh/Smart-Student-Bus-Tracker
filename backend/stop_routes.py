@@ -1,6 +1,6 @@
 from flask import Blueprint, request, jsonify
 from auth import role_required
-from database import get_connection
+from database import ensure_route_institution_stops, get_connection
 
 
 stop_bp = Blueprint(
@@ -160,20 +160,24 @@ def create_stop():
                 "message": "Selected route does not exist."
             }), 404
 
-        # Shift existing stops so the requested order is available.
-        connection.execute(
+        existing_stops = connection.execute(
             """
-            UPDATE stops
-            SET stop_order = stop_order + 1
+            SELECT id
+            FROM stops
             WHERE route_id = ?
               AND stop_order >= ?
-              AND is_active = 1
+            ORDER BY stop_order DESC, id DESC
             """,
             (
                 route_id,
                 stop_order
             )
-        )
+        ).fetchall()
+        for existing_stop in existing_stops:
+            connection.execute(
+                "UPDATE stops SET stop_order = stop_order + 1 WHERE id = ?",
+                (existing_stop["id"],),
+            )
 
         cursor = connection.execute(
             """
@@ -198,6 +202,7 @@ def create_stop():
             )
         )
 
+        ensure_route_institution_stops(connection, route_id)
         connection.commit()
 
         return jsonify({
@@ -272,7 +277,7 @@ def update_stop(stop_id):
 
         existing = connection.execute(
             """
-            SELECT id
+            SELECT id, route_id
             FROM stops
             WHERE id = ?
               AND is_active = 1
@@ -310,6 +315,9 @@ def update_stop(stop_id):
             )
         )
 
+        ensure_route_institution_stops(connection, existing["route_id"])
+        if route_id != existing["route_id"]:
+            ensure_route_institution_stops(connection, route_id)
         connection.commit()
 
         return jsonify({
@@ -345,7 +353,7 @@ def delete_stop(stop_id):
 
         stop = connection.execute(
             """
-            SELECT id
+            SELECT id, route_id
             FROM stops
             WHERE id = ?
               AND is_active = 1
@@ -396,6 +404,7 @@ def delete_stop(stop_id):
             (stop_id,)
         )
 
+        ensure_route_institution_stops(connection, stop["route_id"])
         connection.commit()
 
         return jsonify({

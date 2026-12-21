@@ -11,6 +11,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   MapContainer,
   Marker,
+  Polyline,
+  Popup,
   TileLayer,
   useMapEvents,
   useMap,
@@ -38,6 +40,32 @@ const markerIcon = L.icon({
   popupAnchor: [1, -34],
   shadowSize: [41, 41],
 });
+
+const routeStopIcon = L.divIcon({
+  className: "route-stop-marker",
+  html: '<span style="display:block;width:14px;height:14px;border:3px solid #111827;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(15,23,42,.35)"></span>',
+  iconSize: [20, 20],
+  iconAnchor: [10, 10],
+});
+
+const routeStartIcon = L.divIcon({
+  className: "route-start-marker",
+  html: '<svg width="28" height="38" viewBox="0 0 28 38" aria-hidden="true"><path d="M14 1C6.8 1 1 6.8 1 14c0 9.2 13 23 13 23s13-13.8 13-23C27 6.8 21.2 1 14 1Z" fill="#ef4444" stroke="#fff" stroke-width="2"/><circle cx="14" cy="14" r="4" fill="#fff"/></svg>',
+  iconSize: [28, 38],
+  iconAnchor: [14, 38],
+});
+
+function createRouteInfoIcon(route) {
+  const minutes = Math.max(1, Math.round(route.duration / 60));
+  const kilometers = (route.distance / 1000).toFixed(1);
+
+  return L.divIcon({
+    className: "route-info-marker",
+    html: `<div style="padding:6px 10px;border-radius:5px;background:#123ed1;color:#fff;box-shadow:0 2px 8px rgba(15,23,42,.35);font-family:Arial,sans-serif;font-size:12px;line-height:1.25;text-align:center;white-space:nowrap"><strong>${minutes} min</strong><br/><strong>${kilometers} km</strong></div>`,
+    iconSize: [78, 42],
+    iconAnchor: [39, 21],
+  });
+}
 
 
 // ------------------------------------------------------------
@@ -83,6 +111,16 @@ function LocationPicker({
         selectedLocation.longitude,
       ]}
       icon={markerIcon}
+      draggable={true}
+      eventHandlers={{
+        dragend: (event) => {
+          const position = event.target.getLatLng();
+          onSelect({
+            latitude: position.lat,
+            longitude: position.lng,
+          });
+        },
+      }}
     />
   );
 }
@@ -144,6 +182,18 @@ function ResponsiveMapSize() {
   return null;
 }
 
+function FitRouteBounds({ positions }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (positions?.length) {
+      map.fitBounds(positions, { padding: [40, 40], maxZoom: 15 });
+    }
+  }, [map, positions]);
+
+  return null;
+}
+
 
 // ============================================================
 // STOP MANAGEMENT
@@ -193,6 +243,45 @@ export default function StopManagement({
   const [newRouteName, setNewRouteName] = useState("");
   const [newRouteCode, setNewRouteCode] = useState("");
   const [newRouteDescription, setNewRouteDescription] = useState("");
+  const [routeOrigin, setRouteOrigin] = useState(null);
+  const [routeOriginLoading, setRouteOriginLoading] = useState(false);
+  const [previewRoute, setPreviewRoute] = useState(null);
+  const [routeRequestError, setRouteRequestError] = useState({
+    key: null,
+    message: "",
+  });
+  const [locationError, setLocationError] = useState("");
+  const [locationSearch, setLocationSearch] = useState("");
+  const [locationSearchLoading, setLocationSearchLoading] = useState(false);
+
+
+  const searchLocation = async (event) => {
+    event.preventDefault();
+    const query = locationSearch.trim();
+    if (!query) return;
+
+    setLocationSearchLoading(true);
+    setLocationError("");
+
+    try {
+      const response = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`
+      );
+      const results = await response.json();
+      if (!response.ok || !Array.isArray(results) || !results.length) {
+        throw new Error("Location not found.");
+      }
+
+      setLocation({
+        latitude: Number(results[0].lat),
+        longitude: Number(results[0].lon),
+      });
+    } catch (searchError) {
+      setLocationError(searchError.message || "Unable to search for this location.");
+    } finally {
+      setLocationSearchLoading(false);
+    }
+  };
 
 
   // ----------------------------------------------------------
@@ -290,6 +379,96 @@ export default function StopManagement({
           ),
       [stops, selectedRouteId]
     );
+
+  const routeDestinations = useMemo(
+    () =>
+      routeStops
+        .map((stop) => ({
+          latitude: Number(stop.latitude),
+          longitude: Number(stop.longitude),
+        }))
+        .filter(
+          (stop) =>
+            Number.isFinite(stop.latitude) &&
+            Number.isFinite(stop.longitude) &&
+            Math.abs(stop.latitude) <= 90 &&
+            Math.abs(stop.longitude) <= 180
+        ),
+    [routeStops]
+  );
+  const routePreviewKey =
+    routeOrigin && routeDestinations.length
+      ? JSON.stringify([routeOrigin, routeDestinations])
+      : null;
+  const currentPreviewRoute =
+    previewRoute?.key === routePreviewKey ? previewRoute : null;
+  const currentRouteError =
+    routeRequestError.key === routePreviewKey
+      ? routeRequestError.message
+      : "";
+  const routePreviewLoading =
+    Boolean(routePreviewKey) && !currentPreviewRoute && !currentRouteError;
+
+  useEffect(() => {
+    if (!routeOrigin || !routeDestinations.length || !routePreviewKey) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    const waypoints = [routeOrigin, ...routeDestinations]
+      .map(({ latitude, longitude }) => `${longitude},${latitude}`)
+      .join(";");
+
+    const loadDrivingRoute = async () => {
+      try {
+        const response = await fetch(
+          `https://router.project-osrm.org/route/v1/driving/${waypoints}?overview=full&geometries=geojson&steps=false`,
+          { signal: controller.signal }
+        );
+        const data = await response.json();
+
+        if (!response.ok || data.code !== "Ok" || !data.routes?.length) {
+          throw new Error(
+            data.message || "No driving route could be found for these stops."
+          );
+        }
+
+        const route = data.routes[0];
+        const positions = route.geometry.coordinates
+          .filter(
+            (coordinate) =>
+              Array.isArray(coordinate) &&
+              Number.isFinite(coordinate[0]) &&
+              Number.isFinite(coordinate[1])
+          )
+          .map(([longitude, latitude]) => [latitude, longitude]);
+
+        if (!positions.length) {
+          throw new Error("The routing service returned an empty route.");
+        }
+
+        setPreviewRoute({
+          key: routePreviewKey,
+          positions,
+          distance: route.distance,
+          duration: route.duration,
+        });
+        setRouteRequestError({ key: routePreviewKey, message: "" });
+      } catch (routeError) {
+        if (routeError.name !== "AbortError") {
+          setRouteRequestError({
+            key: routePreviewKey,
+            message:
+              routeError.message || "Unable to calculate the driving route.",
+          });
+        }
+      }
+    };
+
+    loadDrivingRoute();
+
+    return () => controller.abort();
+  }, [routeOrigin, routeDestinations, routePreviewKey]);
 
 
   // ----------------------------------------------------------
@@ -579,6 +758,37 @@ export default function StopManagement({
     } finally {
       setLoading(false);
     }
+  };
+
+  const useCurrentLocation = () => {
+    setLocationError("");
+
+    if (!navigator.geolocation) {
+      setLocationError("This browser does not support location access.");
+      return;
+    }
+
+    setRouteOriginLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setRouteOrigin({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+        });
+        setRouteOriginLoading(false);
+      },
+      (locationError) => {
+        const message =
+          locationError.code === locationError.PERMISSION_DENIED
+            ? "Location access was denied. Allow location access and try again."
+            : locationError.code === locationError.POSITION_UNAVAILABLE
+              ? "Your current location is unavailable."
+              : "Timed out while getting your location. Try again.";
+        setLocationError(message);
+        setRouteOriginLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 }
+    );
   };
 
 
@@ -1279,10 +1489,53 @@ export default function StopManagement({
             location={location}
           />
 
+          <MapRecenter
+            location={routeOrigin}
+          />
+
+          <FitRouteBounds
+            positions={currentPreviewRoute?.positions}
+          />
+
           <LocationPicker
             selectedLocation={location}
             onSelect={setLocation}
           />
+
+          {currentPreviewRoute && (
+            <Polyline
+              positions={currentPreviewRoute.positions}
+              pathOptions={{ color: "#fff", weight: 10, opacity: 0.95 }}
+            />
+          )}
+
+          {currentPreviewRoute && (
+            <Polyline
+              positions={currentPreviewRoute.positions}
+              pathOptions={{ color: "#3510ce", weight: 6, opacity: 0.98 }}
+            />
+          )}
+
+          {routeOrigin && (
+            <Marker
+              position={[routeOrigin.latitude, routeOrigin.longitude]}
+              icon={routeStartIcon}
+            >
+              <Popup>Current location · Route start</Popup>
+            </Marker>
+          )}
+
+          {currentPreviewRoute && (
+            <Marker
+              position={
+                currentPreviewRoute.positions[
+                  Math.floor(currentPreviewRoute.positions.length / 2)
+                ]
+              }
+              icon={createRouteInfoIcon(currentPreviewRoute)}
+              interactive={false}
+            />
+          )}
 
           {routeStops.map(stop => (
 
@@ -1292,17 +1545,65 @@ export default function StopManagement({
                 Number(stop.latitude),
                 Number(stop.longitude),
               ]}
-              icon={markerIcon}
+              icon={routeStopIcon}
               opacity={
                 editingStopId === stop.id
                   ? 0.45
                   : 1
               }
-            />
+            >
+              <Popup>
+                {stop.stop_order}. {stop.stop_name}
+              </Popup>
+            </Marker>
 
           ))}
 
         </MapContainer>
+
+
+        <form
+          onSubmit={searchLocation}
+          style={{
+            position: "absolute",
+            zIndex: 1001,
+            right: "14px",
+            top: "14px",
+            display: "flex",
+            gap: "6px",
+            width: "min(360px, calc(100% - 28px))",
+          }}
+        >
+          <input
+            value={locationSearch}
+            onChange={(event) => setLocationSearch(event.target.value)}
+            placeholder="Search a stop location"
+            aria-label="Search a stop location"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              padding: "10px 12px",
+              border: "1px solid #dbe3ef",
+              borderRadius: "10px",
+              background: "#fff",
+              fontFamily: "inherit",
+            }}
+          />
+          <button
+            type="submit"
+            disabled={locationSearchLoading}
+            style={{
+              border: 0,
+              borderRadius: "10px",
+              background: "#2563eb",
+              color: "#fff",
+              padding: "10px 12px",
+              fontWeight: 800,
+            }}
+          >
+            {locationSearchLoading ? "Searching…" : "Search"}
+          </button>
+        </form>
 
 
         {/* Map instruction */}
@@ -1349,6 +1650,107 @@ export default function StopManagement({
               : "Select a route first"}
           </span>
 
+        </div>
+
+        <div
+          style={{
+            position: "absolute",
+            zIndex: 1000,
+            right: "14px",
+            top: "14px",
+            width: "min(300px, calc(100% - 28px))",
+            boxSizing: "border-box",
+            padding: "12px",
+            borderRadius: "12px",
+            background: "rgba(255,255,255,.97)",
+            border: "1px solid #e3e9f1",
+            boxShadow: "0 8px 20px rgba(15,23,42,.10)",
+          }}
+        >
+          <button
+            type="button"
+            onClick={useCurrentLocation}
+            disabled={routeOriginLoading || routePreviewLoading || !routeStops.length}
+            style={{
+              width: "100%",
+              minHeight: "38px",
+              border: 0,
+              borderRadius: "8px",
+              background: "#2563eb",
+              color: "#fff",
+              fontFamily: "inherit",
+              fontSize: "11px",
+              fontWeight: 800,
+              cursor:
+                routeOriginLoading || routePreviewLoading || !routeStops.length
+                  ? "not-allowed"
+                  : "pointer",
+              opacity:
+                routeOriginLoading || routePreviewLoading || !routeStops.length
+                  ? 0.65
+                  : 1,
+            }}
+          >
+            {routeOriginLoading
+              ? "Getting current location…"
+              : routePreviewLoading
+                ? "Calculating driving route…"
+                : routeOrigin
+                  ? "Refresh route from my location"
+                  : "Build route from my location"}
+          </button>
+
+          <p
+            style={{
+              margin: "8px 0 0",
+              color: "#71809a",
+              fontSize: "9px",
+              lineHeight: 1.45,
+            }}
+          >
+            Route preview sends your location and this route’s stop coordinates
+            to the public OSRM routing service.
+          </p>
+
+          {(locationError || currentRouteError) && (
+            <p
+              role="alert"
+              style={{
+                margin: "8px 0 0",
+                color: "#b42336",
+                fontSize: "10px",
+                lineHeight: 1.4,
+              }}
+            >
+              {locationError || currentRouteError}
+            </p>
+          )}
+
+          {currentPreviewRoute && !routePreviewLoading && (
+            <p
+              style={{
+                margin: "8px 0 0",
+                color: "#26344c",
+                fontSize: "10px",
+                fontWeight: 750,
+              }}
+            >
+              Driving route · {(currentPreviewRoute.distance / 1000).toFixed(1)} km ·{" "}
+              {Math.max(1, Math.round(currentPreviewRoute.duration / 60))} min
+            </p>
+          )}
+
+          {routeOrigin && !routePreviewLoading && !currentPreviewRoute && !locationError && !currentRouteError && (
+            <p
+              style={{
+                margin: "8px 0 0",
+                color: "#71809a",
+                fontSize: "10px",
+              }}
+            >
+              Add stops with valid coordinates to preview a route.
+            </p>
+          )}
         </div>
 
       </section>

@@ -63,6 +63,86 @@ class DatabaseMigrationTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_existing_routes_get_idempotent_institution_endpoints(self):
+        initialize_database()
+
+        connection = get_connection()
+        try:
+            route_id = connection.execute(
+                """
+                INSERT INTO routes (route_name, route_code)
+                VALUES ('Campus migration route', 'CAMPUS-MIGRATION')
+                """
+            ).lastrowid
+            connection.executemany(
+                """
+                INSERT INTO stops (
+                    route_id, stop_name, latitude, longitude,
+                    stop_order, stop_type, is_active
+                )
+                VALUES (?, ?, ?, ?, ?, 'PICKUP', 1)
+                """,
+                [
+                    (route_id, "North stop", 17.31, 76.85, 1),
+                    (route_id, "South stop", 17.32, 76.86, 2),
+                    (route_id, "Inactive stop", 17.33, 76.87, 3),
+                ],
+            )
+            connection.execute(
+                "UPDATE stops SET is_active = 0 WHERE route_id = ? AND stop_name = ?",
+                (route_id, "Inactive stop"),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        initialize_database()
+        initialize_database()
+
+        connection = get_connection()
+        try:
+            stops = connection.execute(
+                """
+                SELECT stop_name, latitude, longitude, stop_order, stop_type,
+                       is_active
+                FROM stops
+                WHERE route_id = ?
+                ORDER BY stop_order
+                """,
+                (route_id,),
+            ).fetchall()
+
+            active_stops = [stop for stop in stops if stop["is_active"]]
+            self.assertEqual(len(active_stops), 4)
+            self.assertEqual(len(stops), 5)
+            self.assertEqual(active_stops[0]["stop_name"], "Shetty Institute of Technology")
+            self.assertEqual(active_stops[0]["stop_type"], "PICKUP")
+            self.assertEqual(active_stops[1]["stop_name"], "North stop")
+            self.assertEqual(active_stops[2]["stop_name"], "South stop")
+            self.assertEqual(active_stops[3]["stop_name"], "Shetty Institute of Technology")
+            self.assertEqual(active_stops[3]["stop_type"], "DROP")
+            self.assertEqual(stops[4]["stop_name"], "Inactive stop")
+            self.assertAlmostEqual(active_stops[0]["latitude"], 17.289612892928957)
+            self.assertAlmostEqual(active_stops[0]["longitude"], 76.86886054620065)
+        finally:
+            connection.close()
+
+    def test_bus_location_gps_metadata_columns_exist(self):
+        initialize_database()
+
+        connection = get_connection()
+        try:
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(bus_locations)"
+                )
+            }
+            self.assertIn("heading", columns)
+            self.assertIn("accuracy", columns)
+        finally:
+            connection.close()
+
     def test_attendance_indexes_exist_after_initialization(self):
         initialize_database()
 

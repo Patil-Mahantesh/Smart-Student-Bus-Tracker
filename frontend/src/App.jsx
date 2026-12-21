@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { divIcon } from "leaflet";
 
 import {
   MapContainer,
@@ -7,6 +6,8 @@ import {
   Marker,
   Popup,
   Polyline,
+  CircleMarker,
+  Tooltip,
   useMap,
 } from "react-leaflet";
 
@@ -21,20 +22,23 @@ import {
   driverMenu,
 } from "./flowConfig";
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:5000").replace(/\/+$/, "");
+const INSTITUTION_LOCATION = {
+  name: "Shetty Institute of Technology",
+  latitude: 17.289612892928957,
+  longitude: 76.86886054620065,
+};
 
-const BUS_MAP_ICON = divIcon({
-  className: "custom-map-marker-icon",
-  html: '<div style="width:42px;height:42px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 2px 8px #0005;display:flex;align-items:center;justify-content:center;font-size:25px;">🚌</div>',
-  iconSize: [42, 42],
-  iconAnchor: [21, 21],
-});
-
-const SCHOOL_MAP_ICON = divIcon({
-  className: "custom-map-marker-icon",
-  html: '<div style="width:42px;height:42px;border-radius:50%;background:#16a34a;border:3px solid #fff;box-shadow:0 2px 8px #0005;display:flex;align-items:center;justify-content:center;font-size:25px;">🏫</div>',
-  iconSize: [42, 42],
-  iconAnchor: [21, 21],
-});
+function uniqueStopsByLocation(stops = []) {
+  const seen = new Set();
+  return stops.filter((stop) => {
+    const latitude = Number(stop.latitude);
+    const longitude = Number(stop.longitude);
+    const key = `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 function getLocalDateString() {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -73,21 +77,170 @@ function FlowMenu({ items, onSelect, activeItem }) {
 // LIVE MAP VIEW
 // ============================================================
 
-function LiveLocationView({ location }) {
+function LiveLocationView({ location, follow = true }) {
   const map = useMap();
 
   useEffect(() => {
-    if (location) {
+    if (location && follow) {
       map.setView(
         [location.latitude, location.longitude],
         Math.max(map.getZoom(), 16),
         { animate: true }
       );
     }
-  }, [location, map]);
+  }, [location, follow, map]);
 
   return null;
 }
+
+function AnimatedBusMarker({ location, busNumber, follow = false }) {
+  const [animatedPosition, setAnimatedPosition] = useState([
+    location.latitude,
+    location.longitude,
+  ]);
+  const animatedPositionRef = useRef(animatedPosition);
+  const animationFrameRef = useRef(null);
+
+  useEffect(() => {
+    if (animationFrameRef.current !== null) {
+      cancelAnimationFrame(animationFrameRef.current);
+    }
+
+    const from = [
+      animatedPositionRef.current[0],
+      animatedPositionRef.current[1],
+    ];
+    const to = [location.latitude, location.longitude];
+    const startedAt = performance.now();
+    const duration = 900;
+
+    const animate = (now) => {
+      const progress = Math.min((now - startedAt) / duration, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const nextPosition = [
+        from[0] + (to[0] - from[0]) * eased,
+        from[1] + (to[1] - from[1]) * eased,
+      ];
+      animatedPositionRef.current = nextPosition;
+      setAnimatedPosition(nextPosition);
+
+      if (progress < 1) {
+        animationFrameRef.current = requestAnimationFrame(animate);
+      } else {
+        animationFrameRef.current = null;
+      }
+    };
+
+    animationFrameRef.current = requestAnimationFrame(animate);
+
+    return () => {
+      if (animationFrameRef.current !== null) {
+        cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
+      }
+    };
+  }, [location.latitude, location.longitude]);
+
+  return (
+    <Marker position={animatedPosition}>
+      <Popup>
+        <strong>🚌 {busNumber || "Assigned bus"}</strong>
+        <br />Live driver location
+        <br />Accuracy: ±{Math.round(location.accuracy)} m
+        <br />
+        Heading: {location.heading == null
+          ? "Unavailable"
+          : `${Math.round(location.heading)}°`}
+      </Popup>
+    </Marker>
+  );
+}
+
+async function fetchOsrmRoadRoute(origin, stops) {
+  const coordinates = [
+    origin,
+    ...(Array.isArray(stops) ? stops : []),
+  ].filter((point) =>
+    point &&
+    Number.isFinite(Number(point.latitude)) &&
+    Number.isFinite(Number(point.longitude))
+  );
+
+  if (coordinates.length < 2) {
+    return { positions: [], legs: [] };
+  }
+
+  const path = coordinates
+    .map((point) => `${point.longitude},${point.latitude}`)
+    .join(";");
+
+  try {
+    const response = await fetch(
+      `https://router.project-osrm.org/route/v1/driving/${path}?overview=full&geometries=geojson&steps=true`
+    );
+    const data = await response.json();
+    if (!response.ok || data.code !== "Ok") {
+      return { positions: [], legs: [] };
+    }
+
+    const route = data.routes?.[0];
+    const positions = (route?.geometry?.coordinates || [])
+      .map(([longitude, latitude]) => [latitude, longitude]);
+    const legs = (route?.legs || []).map((leg, index) => {
+      const legCoordinates = (leg.steps || [])
+        .flatMap((step) => step.geometry?.coordinates || [])
+        .map(([longitude, latitude]) => [latitude, longitude]);
+      const pathCoordinates = legCoordinates.length
+        ? legCoordinates
+        : [coordinates[index], coordinates[index + 1]].map((point) => [
+            Number(point.latitude),
+            Number(point.longitude),
+          ]);
+      const segmentLengths = [];
+      let totalLength = 0;
+
+      for (let pointIndex = 1; pointIndex < pathCoordinates.length; pointIndex += 1) {
+        const [lat1, lon1] = pathCoordinates[pointIndex - 1];
+        const [lat2, lon2] = pathCoordinates[pointIndex];
+        const latitudeDelta = (lat2 - lat1) * 111320;
+        const longitudeDelta =
+          (lon2 - lon1) * 111320 * Math.cos((lat1 * Math.PI) / 180);
+        const segmentLength = Math.hypot(latitudeDelta, longitudeDelta);
+        segmentLengths.push(segmentLength);
+        totalLength += segmentLength;
+      }
+
+      let midpoint = pathCoordinates[0];
+      let distanceToMidpoint = totalLength / 2;
+      for (let pointIndex = 0; pointIndex < segmentLengths.length; pointIndex += 1) {
+        const segmentLength = segmentLengths[pointIndex];
+        if (distanceToMidpoint <= segmentLength) {
+          const start = pathCoordinates[pointIndex];
+          const end = pathCoordinates[pointIndex + 1];
+          const fraction = segmentLength ? distanceToMidpoint / segmentLength : 0;
+          midpoint = [
+            start[0] + (end[0] - start[0]) * fraction,
+            start[1] + (end[1] - start[1]) * fraction,
+          ];
+          break;
+        }
+        distanceToMidpoint -= segmentLength;
+      }
+
+      return {
+        from: index === 0 ? "Current location" : stops[index - 1]?.stop_name,
+        to: stops[index]?.stop_name || `Stop ${index + 1}`,
+        durationSeconds: Number(leg.duration),
+        midpoint,
+      };
+    });
+
+    return { positions, legs };
+  } catch {
+    return { positions: [], legs: [] };
+  }
+}
+
 
 
 // ============================================================
@@ -157,9 +310,6 @@ function getSavedMapView(storageKey, fallbackCenter, fallbackZoom) {
 // ============================================================
 
 function App() {
-
-  const [overviewPosition, setOverviewPosition] = useState({ x: 16, y: 16 });
-  const overviewDragRef = useRef(null);
 
   // ============================================================
   // BASIC APPLICATION STATE
@@ -325,7 +475,6 @@ function App() {
     useState([]);
 
   const [adminBuses, setAdminBuses] = useState([]);
-  const [adminStops, setAdminStops] = useState([]);
 
   const [adminOverview, setAdminOverview] = useState({
     students: 0,
@@ -345,10 +494,6 @@ function App() {
 
   const [studentFormOpen, setStudentFormOpen] =
     useState(false);
-
-  const [studentEditOpen, setStudentEditOpen] = useState(false);
-  const [studentEditSaving, setStudentEditSaving] = useState(false);
-  const [studentEditForm, setStudentEditForm] = useState({ id: null, name: "", class_name: "", bus_id: "", pickup_stop_id: "", drop_stop_id: "", has_face: false });
 
   const [studentCreating, setStudentCreating] =
     useState(false);
@@ -436,6 +581,14 @@ function App() {
 
   const [busLocationStatus, setBusLocationStatus] =
     useState("Waiting for live bus location");
+  const [busEta, setBusEta] =
+    useState(null);
+  const [roadRoutePositions, setRoadRoutePositions] =
+    useState([]);
+  const [roadRouteLegs, setRoadRouteLegs] =
+    useState([]);
+  const [navigationFollow, setNavigationFollow] =
+    useState(true);
 
 
   // ============================================================
@@ -651,7 +804,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/notifications`,
+          "http://127.0.0.1:5000/api/notifications",
           {
             method: "GET",
 
@@ -721,7 +874,7 @@ function App() {
     try {
 
       const response = await apiFetch(
-        `${API_BASE_URL}/api/parents/children`,
+        "http://127.0.0.1:5000/api/parents/children",
         {
           method: "GET",
           headers: {
@@ -860,7 +1013,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/attendance/student/${studentId}`,
+          `http://127.0.0.1:5000/api/attendance/student/${studentId}`,
           {
             method: "GET",
             headers: {
@@ -1045,16 +1198,20 @@ function App() {
     }
 
     try {
-      const response = await apiFetch(
-        `${API_BASE_URL}/api/locations/bus/${busId}/latest`,
-        {
+      const [locationResponse, etaResponse] = await Promise.all([
+        apiFetch(`${API_BASE_URL}/api/locations/bus/${busId}/latest`, {
           method: "GET",
           headers: { Authorization: `Bearer ${token}` },
-        }
-      );
-      const data = await response.json();
+        }),
+        apiFetch(`${API_BASE_URL}/api/locations/bus/${busId}/eta`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+      const data = await locationResponse.json();
+      const etaData = await etaResponse.json().catch(() => ({}));
 
-      if (!response.ok) {
+      if (!locationResponse.ok) {
         setBusLocation(null);
         setBusLocationStatus(data.message || "Unable to load live bus location.");
         return;
@@ -1062,9 +1219,15 @@ function App() {
 
       if (data.location) {
         setBusLocation(data.location);
-        setBusLocationStatus("LIVE • Bus location updating");
+        setBusEta(etaResponse.ok ? etaData : null);
+        setBusLocationStatus(
+          etaData.status === "STOPPED"
+            ? "STOPPED • Bus location updating"
+            : "LIVE • Bus location updating"
+        );
       } else {
         setBusLocation(null);
+        setBusEta(null);
         setBusLocationStatus("Bus is not currently on an active trip.");
       }
     } catch (error) {
@@ -1093,6 +1256,61 @@ function App() {
     const interval = setInterval(() => loadLiveBusLocation(busId), 5000);
     return () => clearInterval(interval);
   }, [selectedRole, selectedParentChild?.bus_id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const liveLocation =
+      selectedRole === "DRIVER_HOME"
+        ? driverLocation
+        : busLocation;
+
+    if (!liveLocation || !busEta?.stops?.length) {
+      setRoadRoutePositions([]);
+      setRoadRouteLegs([]);
+      return;
+    }
+
+    const upcomingStops = busEta.stops.filter(
+      (stop, index) =>
+        stop.status !== "ARRIVED" || index === busEta.stops.length - 1
+    );
+    const stopsAfterNext = (() => {
+      const nextIndex = upcomingStops.findIndex(
+        (stop) => stop.is_next
+      );
+      return nextIndex >= 0
+        ? upcomingStops.slice(nextIndex)
+        : upcomingStops;
+    })();
+
+    fetchOsrmRoadRoute(
+      {
+        latitude: liveLocation.latitude,
+        longitude: liveLocation.longitude,
+      },
+      stopsAfterNext.map((stop) => ({
+        stop_name: stop.stop_name,
+        latitude: stop.latitude,
+        longitude: stop.longitude,
+      }))
+    ).then((route) => {
+      if (!cancelled) {
+        setRoadRoutePositions(route.positions);
+        setRoadRouteLegs(route.legs);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedRole,
+    busLocation?.latitude,
+    busLocation?.longitude,
+    driverLocation?.latitude,
+    driverLocation?.longitude,
+    busEta,
+  ]);
 
 
   // ============================================================
@@ -1301,7 +1519,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/face/detect`,
+          "http://127.0.0.1:5000/api/face/detect",
           {
 
             method: "POST",
@@ -1401,7 +1619,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/attendance/mark`,
+          "http://127.0.0.1:5000/api/attendance/mark",
           {
 
             method: "POST",
@@ -1529,7 +1747,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/face/recognize`,
+          "http://127.0.0.1:5000/api/face/recognize",
           {
 
             method: "POST",
@@ -1751,7 +1969,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/face-registration/${selectedStudentId}`,
+          `http://127.0.0.1:5000/api/face-registration/${selectedStudentId}`,
           {
 
             method: "POST",
@@ -1838,7 +2056,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/students`,
+          "http://127.0.0.1:5000/api/students",
           {
             method: "GET",
             headers: {
@@ -1904,7 +2122,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/admin/routes`,
+          "http://127.0.0.1:5000/api/admin/routes",
           {
             method: "GET",
 
@@ -1945,24 +2163,6 @@ function App() {
 
     }
 
-  };
-
-
-  const loadAdminStops = async () => {
-    const token = localStorage.getItem("token");
-    if (!token) return;
-    try {
-      const response = await apiFetch(`${API_BASE_URL}/api/stops`, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Unable to load stops.");
-      setAdminStops(data.stops || []);
-    } catch (error) {
-      console.error("Admin stops loading error:", error);
-      setStudentCreateMessage(error.message || "Unable to load stops.");
-    }
   };
 
 
@@ -2008,51 +2208,6 @@ function App() {
   };
 
 
-  const openStudentEdit = (student) => {
-    setStudentEditForm({
-      id: student.id,
-      name: student.name || "",
-      class_name: student.class_name || "",
-      bus_id: student.bus_id ?? "",
-      pickup_stop_id: student.pickup_stop_id ?? "",
-      drop_stop_id: student.drop_stop_id ?? "",
-      has_face: Boolean(student.has_face),
-    });
-    setStudentEditOpen(true);
-    loadAdminStops();
-    loadAdminBuses();
-  };
-
-  const saveStudentEdit = async (event) => {
-    event.preventDefault();
-    const token = localStorage.getItem("token");
-    if (!token || !studentEditForm.id) return;
-    setStudentEditSaving(true);
-    try {
-      const response = await apiFetch(`${API_BASE_URL}/api/students/${studentEditForm.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          name: studentEditForm.name.trim(),
-          class_name: studentEditForm.class_name.trim(),
-          bus_id: studentEditForm.bus_id === "" ? null : Number(studentEditForm.bus_id),
-          pickup_stop_id: studentEditForm.pickup_stop_id === "" ? null : Number(studentEditForm.pickup_stop_id),
-          drop_stop_id: studentEditForm.drop_stop_id === "" ? null : Number(studentEditForm.drop_stop_id),
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Unable to update student.");
-      setStudentEditOpen(false);
-      setStudentCreateMessage(data.message || "Student updated successfully.");
-      await loadStudents();
-    } catch (error) {
-      setStudentCreateMessage(error.message || "Unable to update student.");
-    } finally {
-      setStudentEditSaving(false);
-    }
-  };
-
-
   const resetStudentForm = () => {
 
     setStudentForm({
@@ -2064,8 +2219,6 @@ function App() {
       email: "",
       parent_username: "",
       parent_password: "",
-      pickup_stop_id: "",
-      drop_stop_id: "",
     });
 
     setStudentCreateMessage("");
@@ -2158,7 +2311,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/students`,
+          "http://127.0.0.1:5000/api/students",
           {
             method: "POST",
 
@@ -2170,11 +2323,9 @@ function App() {
                 `Bearer ${token}`,
             },
 
-            body: JSON.stringify({
-              ...studentForm,
-              pickup_stop_id: studentForm.pickup_stop_id ? Number(studentForm.pickup_stop_id) : null,
-              drop_stop_id: studentForm.drop_stop_id ? Number(studentForm.drop_stop_id) : null,
-            }),
+            body: JSON.stringify(
+              studentForm
+            ),
           }
         );
 
@@ -2236,8 +2387,6 @@ function App() {
         email: "",
         parent_username: "",
         parent_password: "",
-        pickup_stop_id: "",
-        drop_stop_id: "",
       });
 
     } catch (error) {
@@ -2307,7 +2456,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/students/${student.id}`,
+          `http://127.0.0.1:5000/api/students/${student.id}`,
           {
             method: "DELETE",
             headers: {
@@ -2441,7 +2590,7 @@ function App() {
     const loadAdminOverview = async () => {
       try {
         const response = await apiFetch(
-          `${API_BASE_URL}/api/admin/overview`,
+          "http://127.0.0.1:5000/api/admin/overview",
           {
             method: "GET",
             headers: { Authorization: `Bearer ${token}` },
@@ -2487,7 +2636,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/auth/login`,
+          "http://127.0.0.1:5000/api/auth/login",
           {
 
             method: "POST",
@@ -2692,7 +2841,7 @@ function App() {
 
         const response =
           await apiFetch(
-            `${API_BASE_URL}/api/notifications/${notificationId}/read`,
+            `http://127.0.0.1:5000/api/notifications/${notificationId}/read`,
             {
 
               method: "PUT",
@@ -2766,7 +2915,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/travel/status/${studentId}?travel_date=${travelDate}`,
+          `http://127.0.0.1:5000/api/travel/status/${studentId}?travel_date=${travelDate}`,
           {
             method: "GET",
 
@@ -2835,7 +2984,7 @@ function App() {
 
         const response =
           await apiFetch(
-            `${API_BASE_URL}/api/travel/status`,
+            "http://127.0.0.1:5000/api/travel/status",
             {
               method: "POST",
 
@@ -2951,7 +3100,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `${API_BASE_URL}/api/travel/today?travel_date=${travelDate}`,
+          `http://127.0.0.1:5000/api/travel/today?travel_date=${travelDate}`,
           {
             method: "GET",
             headers: {
@@ -3089,6 +3238,15 @@ function App() {
 
     const accuracy =
       position.coords.accuracy;
+    const heading =
+      position.coords.heading !== null &&
+      position.coords.heading !== undefined
+        ? position.coords.heading
+        : null;
+    const timestamp =
+      position.timestamp
+        ? new Date(position.timestamp).toISOString()
+        : new Date().toISOString();
 
     // Update the map immediately with the real device position.
     setDriverLocation({
@@ -3096,7 +3254,9 @@ function App() {
       longitude,
       speed,
       accuracy,
-      recordedAt: new Date().toISOString(),
+      heading,
+      timestamp,
+      recordedAt: timestamp,
     });
 
     setGpsStatus(
@@ -3146,6 +3306,12 @@ function App() {
 
               speed:
                 speed,
+              heading:
+                heading,
+              accuracy:
+                accuracy,
+              timestamp:
+                timestamp,
 
             }),
 
@@ -3286,6 +3452,30 @@ function App() {
     restoreActiveTrip();
 
   }, [selectedRole]);
+
+  useEffect(() => {
+    if (selectedRole !== "DRIVER_HOME" || !tripId) return;
+    const busId = driverAssignment?.bus?.id;
+    if (!busId) return;
+
+    const loadEta = async () => {
+      const token = localStorage.getItem("token");
+      try {
+        const response = await apiFetch(
+          `${API_BASE_URL}/api/locations/bus/${busId}/eta`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        const data = await response.json();
+        if (response.ok) setBusEta(data);
+      } catch (error) {
+        console.error("Driver ETA load failed:", error);
+      }
+    };
+
+    loadEta();
+    const interval = setInterval(loadEta, 5000);
+    return () => clearInterval(interval);
+  }, [selectedRole, tripId, driverAssignment?.bus?.id]);
 
 
   // ============================================================
@@ -4074,6 +4264,32 @@ function App() {
               </div>
             </div>
 
+            {selectedParentChild && (
+              <div className="parent-map-summary-cards">
+                <div className="adm-metric-card">
+                  <span>Child pickup stop</span>
+                  <strong>{selectedParentChild.pickup_stop_name || "Not assigned"}</strong>
+                </div>
+                <div className="adm-metric-card">
+                  <span>Pickup ETA estimate</span>
+                  <strong>
+                    {(() => {
+                      const stop = busEta?.stops?.find(
+                        (item) => item.stop_name === selectedParentChild.pickup_stop_name
+                      );
+                      return stop?.eta_seconds != null
+                        ? `${Math.max(1, Math.round(stop.eta_seconds / 60))} min`
+                        : "Unavailable";
+                    })()}
+                  </strong>
+                </div>
+                <div className="adm-metric-card">
+                  <span>Bus status</span>
+                  <strong>{busEta?.status || (busLocation ? "LIVE" : "GPS UNAVAILABLE")}</strong>
+                </div>
+              </div>
+            )}
+
             <MapContainer
               center={parentMapView.center}
               zoom={parentMapView.zoom}
@@ -4090,25 +4306,105 @@ function App() {
                 storageKey="smart-student-parent-map-view"
               />
 
-              {busLocation && <LiveLocationView location={busLocation} />}
+              {busLocation && (
+                <LiveLocationView
+                  location={busLocation}
+                  follow={false}
+                />
+              )}
 
-              <Marker
-                icon={SCHOOL_MAP_ICON}
-                position={[
-                  17.289612892928957,
-                  76.86886054620065,
-                ]}
-              >
-                <Popup>
-                  <strong>🏫 Shetty Institute of Technology</strong>
-                  <br />
-                  School
-                </Popup>
-              </Marker>
+              {roadRoutePositions.length > 1 && (
+                <Polyline
+                  positions={roadRoutePositions}
+                  pathOptions={{ color: "#2563eb", weight: 6, opacity: 0.9 }}
+                />
+              )}
+
+              {roadRouteLegs.filter((leg) =>
+                leg.midpoint?.every(Number.isFinite) &&
+                Number.isFinite(leg.durationSeconds)
+              ).map((leg, index) => {
+                const travelMinutes = Math.max(
+                  1,
+                  Math.round(leg.durationSeconds / 60)
+                );
+                return (
+                  <CircleMarker
+                    key={`parent-leg-time-${index}`}
+                    center={leg.midpoint}
+                    radius={5}
+                    pathOptions={{
+                      color: "#ffffff",
+                      weight: 2,
+                      fillColor: "#f97316",
+                      fillOpacity: 1,
+                    }}
+                  >
+                    <Tooltip
+                      permanent
+                      direction="top"
+                      offset={[0, -4]}
+                      className="navigation-leg-time-label"
+                    >
+                      {travelMinutes} min
+                    </Tooltip>
+                    <Popup>
+                      <strong>{leg.from} → {leg.to}</strong>
+                      <br />Estimated travel time: {travelMinutes} min
+                    </Popup>
+                  </CircleMarker>
+                );
+              })}
+
+              {uniqueStopsByLocation(busEta?.stops || []).map((stop) => (
+                <Marker
+                  key={`parent-stop-${stop.stop_id}`}
+                  position={[stop.latitude, stop.longitude]}
+                >
+                  <Tooltip
+                    permanent
+                    direction="right"
+                    offset={[10, 0]}
+                    className="navigation-stop-label"
+                  >
+                    {stop.stop_name}
+                  </Tooltip>
+                  <Popup>
+                    <strong>{stop.stop_name}</strong>
+                    <br />{stop.status}
+                    <br />ETA: {stop.eta_seconds == null ? "Unavailable" : `${Math.max(1, Math.round(stop.eta_seconds / 60))} min`}
+                  </Popup>
+                </Marker>
+              ))}
+
+              {!busEta?.stops?.some(
+                (stop) =>
+                  Math.abs(Number(stop.latitude) - INSTITUTION_LOCATION.latitude) < 0.00005 &&
+                  Math.abs(Number(stop.longitude) - INSTITUTION_LOCATION.longitude) < 0.00005
+              ) && (
+                <Marker
+                  position={[
+                    INSTITUTION_LOCATION.latitude,
+                    INSTITUTION_LOCATION.longitude,
+                  ]}
+                >
+                  <Tooltip
+                    permanent
+                    direction="right"
+                    offset={[10, 0]}
+                    className="navigation-stop-label"
+                  >
+                    {INSTITUTION_LOCATION.name}
+                  </Tooltip>
+                  <Popup>
+                    <strong>🏫 {INSTITUTION_LOCATION.name}</strong>
+                    <br />Institution
+                  </Popup>
+                </Marker>
+              )}
 
               {busLocation && (
                 <Marker
-                  icon={BUS_MAP_ICON}
                   position={[
                     busLocation.latitude,
                     busLocation.longitude,
@@ -4889,12 +5185,65 @@ function App() {
                     : [Number(driverAssignment.stops[0].latitude), Number(driverAssignment.stops[0].longitude)]}
                   zoom={15}
                   className="admin-style-map"
+                  onMoveStart={() => setNavigationFollow(false)}
+                  onZoomStart={() => setNavigationFollow(false)}
                 >
                   <TileLayer
                     attribution="&copy; OpenStreetMap contributors"
                     url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                   />
-                  {driverLocation && <LiveLocationView location={driverLocation} />}
+                  {driverLocation && (
+                    <LiveLocationView
+                      location={driverLocation}
+                      follow={navigationFollow}
+                    />
+                  )}
+                  {roadRoutePositions.length > 1 && (
+                    <Polyline
+                      positions={roadRoutePositions}
+                      pathOptions={{
+                        color: "#2563eb",
+                        weight: 7,
+                        opacity: 0.95,
+                        className: "navigation-road-route",
+                      }}
+                    />
+                  )}
+                  {roadRouteLegs.filter((leg) =>
+                    leg.midpoint?.every(Number.isFinite) &&
+                    Number.isFinite(leg.durationSeconds)
+                  ).map((leg, index) => {
+                    const travelMinutes = Math.max(
+                      1,
+                      Math.round(leg.durationSeconds / 60)
+                    );
+                    return (
+                      <CircleMarker
+                        key={`driver-leg-time-${index}`}
+                        center={leg.midpoint}
+                        radius={5}
+                        pathOptions={{
+                          color: "#ffffff",
+                          weight: 2,
+                          fillColor: "#f97316",
+                          fillOpacity: 1,
+                        }}
+                      >
+                        <Tooltip
+                          permanent
+                          direction="top"
+                          offset={[0, -4]}
+                          className="navigation-leg-time-label"
+                        >
+                          {travelMinutes} min
+                        </Tooltip>
+                        <Popup>
+                          <strong>{leg.from} → {leg.to}</strong>
+                          <br />Estimated travel time: {travelMinutes} min
+                        </Popup>
+                      </CircleMarker>
+                    );
+                  })}
                   {driverAssignment?.stops?.length > 0 && (
                     <Polyline
                       positions={driverAssignment.stops
@@ -4902,8 +5251,19 @@ function App() {
                         .map((stop) => [Number(stop.latitude), Number(stop.longitude)])}
                     />
                   )}
-                  {driverAssignment?.stops?.map((stop) => (
-                    <Marker key={`stop-${stop.id}`} position={[Number(stop.latitude), Number(stop.longitude)]}>
+                  {uniqueStopsByLocation(driverAssignment?.stops || []).map((stop) => (
+                    <Marker
+                      key={`stop-${stop.id}`}
+                      position={[Number(stop.latitude), Number(stop.longitude)]}
+                    >
+                      <Tooltip
+                        permanent
+                        direction="right"
+                        offset={[10, 0]}
+                        className="navigation-stop-label"
+                      >
+                        {stop.stop_order}. {stop.stop_name}
+                      </Tooltip>
                       <Popup>
                         <strong>{stop.stop_order}. {stop.stop_name}</strong>
                         <br />{stop.stop_type || "STOP"}
@@ -4913,13 +5273,11 @@ function App() {
                     </Marker>
                   ))}
                   {driverLocation && (
-                    <Marker icon={BUS_MAP_ICON} position={[driverLocation.latitude, driverLocation.longitude]}>
-                      <Popup>
-                        <strong>🚌 {driverAssignment?.bus?.bus_number || "Assigned bus"}</strong>
-                        <br />Live driver location
-                        <br />Accuracy: ±{Math.round(driverLocation.accuracy)} m
-                      </Popup>
-                    </Marker>
+                    <AnimatedBusMarker
+                      location={driverLocation}
+                      busNumber={driverAssignment?.bus?.bus_number}
+                      follow={navigationFollow}
+                    />
                   )}
                 </MapContainer>
               ) : (
@@ -4930,6 +5288,28 @@ function App() {
                 </div>
               )}
             </div>
+
+            {!navigationFollow && (
+              <button
+                type="button"
+                onClick={() => setNavigationFollow(true)}
+                style={{
+                  position: "absolute",
+                  right: "24px",
+                  top: "98px",
+                  zIndex: 1000,
+                  border: 0,
+                  borderRadius: "10px",
+                  background: "#2563eb",
+                  color: "#fff",
+                  padding: "10px 14px",
+                  fontWeight: 800,
+                  boxShadow: "0 8px 20px rgba(37,99,235,.25)",
+                }}
+              >
+                Resume Navigation
+              </button>
+            )}
 
             <div className="admin-style-floating-bus">
               <div className="admin-style-bus-icon">🚌</div>
@@ -4958,6 +5338,39 @@ function App() {
               <h2>Good morning, {driverAssignment?.driver?.name || "Driver"} 👋</h2>
               <span>Manage your trip and students.</span>
             </div>
+
+            {busEta?.stops?.length > 0 && (
+              <div
+                className="admin-style-eta-card"
+              >
+                <strong>Upcoming stop estimates</strong>
+                <p className="admin-style-eta-note">
+                  ETA estimates; not traffic guarantees.
+                </p>
+                {busEta.stops.map((stop) => (
+                  <div
+                    key={`eta-${stop.stop_id}`}
+                    className="admin-style-eta-row"
+                  >
+                    <span>
+                      {stop.is_next ? "• " : ""}{stop.stop_name}
+                    </span>
+                    <strong>
+                      {stop.status === "ARRIVED"
+                        ? "Arrived"
+                        : stop.eta_seconds == null
+                          ? "Unavailable"
+                          : `${Math.max(1, Math.round(stop.eta_seconds / 60))} min`}
+                    </strong>
+                  </div>
+                ))}
+                {busEta.final_destination_eta_seconds != null && (
+                  <p style={{ marginBottom: 0 }}>
+                    Final destination: <strong>{Math.max(1, Math.round(busEta.final_destination_eta_seconds / 60))} min</strong>
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="admin-style-child-card driver-bus-summary">
               <div className="admin-style-child-avatar">🚌</div>
@@ -5210,32 +5623,50 @@ function App() {
                   }
 
 
-                  const squareSize = Math.min(Math.max(face.width, face.height) * 1.35, video.videoWidth, video.videoHeight);
-                  const squareX = Math.max(0, Math.min(face.x - (squareSize - face.width) / 2, video.videoWidth - squareSize));
-                  const squareY = Math.max(0, Math.min(face.y - (squareSize - face.height) / 2, video.videoHeight - squareSize));
-
-                  const recognizedFace =
-                    recognizedFaces[index];
-
-
                   const label =
-                    recognizedFace &&
-                    recognizedFace.recognized
-                      ? `✓ ${recognizedFace.name}`
-                      : "Face detected";
+                    face.recognized
+                      ? `✓ ${face.name || "Recognized student"}${
+                          face.student_code
+                            ? ` (${face.student_code})`
+                            : ""
+                        }`
+                      : "Unknown student";
 
 
                   return (
 
                     <div
                       key={index}
-                      className="face-box"
+                      className={`face-box ${
+                        face.recognized
+                          ? "face-recognized"
+                          : "face-unknown"
+                      }`}
                       style={{
 
-                        left: `${(squareX / video.videoWidth) * 100}%`,
-                        top: `${(squareY / video.videoHeight) * 100}%`,
-                        width: `${(squareSize / video.videoWidth) * 100}%`,
-                        height: `${(squareSize / video.videoHeight) * 100}%`,
+                        left:
+                          `${(
+                            face.x /
+                            video.videoWidth
+                          ) * 100}%`,
+
+                        top:
+                          `${(
+                            face.y /
+                            video.videoHeight
+                          ) * 100}%`,
+
+                        width:
+                          `${(
+                            face.width /
+                            video.videoWidth
+                          ) * 100}%`,
+
+                        height:
+                          `${(
+                            face.height /
+                            video.videoHeight
+                          ) * 100}%`,
 
                       }}
                     >
@@ -5571,7 +6002,11 @@ function App() {
 
     return (
 
-      <main className="parent-home admin-reference-dashboard">
+      <main
+        className={`parent-home admin-reference-dashboard admin-clean-shell ${
+          selectedMenu ? "admin-has-menu" : ""
+        }`}
+      >
 
         <header className="parent-header admin-reference-header">
 
@@ -5841,6 +6276,7 @@ function App() {
 
         </aside>
 
+        <div className="admin-clean-content">
 
         {selectedMenu === "stop-management" && (
 
@@ -5897,7 +6333,6 @@ function App() {
                   resetStudentForm();
 
                   setStudentFormOpen(true);
-                  loadAdminStops();
 
                   setFaceRegistrationOpen(false);
 
@@ -6210,22 +6645,6 @@ function App() {
 
                   </label>
 
-                  <label style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    Pickup Stop
-                    <select value={studentForm.pickup_stop_id} onChange={(event) => setStudentForm((previous) => ({ ...previous, pickup_stop_id: event.target.value }))}>
-                      <option value="">Select pickup stop (optional)</option>
-                      {adminStops.map((stop) => <option key={`pickup-${stop.id}`} value={stop.id}>{stop.stop_name}</option>)}
-                    </select>
-                  </label>
-
-                  <label style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                    Drop Stop
-                    <select value={studentForm.drop_stop_id} onChange={(event) => setStudentForm((previous) => ({ ...previous, drop_stop_id: event.target.value }))}>
-                      <option value="">Select drop stop (optional)</option>
-                      {adminStops.map((stop) => <option key={`drop-${stop.id}`} value={stop.id}>{stop.stop_name}</option>)}
-                    </select>
-                  </label>
-
                 </div>
 
 
@@ -6270,29 +6689,6 @@ function App() {
 
             )}
 
-
-            {studentEditOpen && (
-              <div role="dialog" aria-modal="true" aria-label="Edit student" style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(15,23,42,.55)", display: "grid", placeItems: "center", padding: 16 }}>
-                <form onSubmit={saveStudentEdit} style={{ width: "min(680px, 100%)", maxHeight: "90vh", overflowY: "auto", background: "#fff", borderRadius: 16, padding: 22, boxShadow: "0 20px 60px rgba(0,0,0,.25)" }}>
-                  <h3 style={{ marginTop: 0 }}>Edit Student</h3>
-                  <p>Update the student details and transport assignments.</p>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-                    <label>Student Name<input required value={studentEditForm.name} onChange={e => setStudentEditForm(p => ({ ...p, name: e.target.value }))} /></label>
-                    <label>Class<input required value={studentEditForm.class_name} onChange={e => setStudentEditForm(p => ({ ...p, class_name: e.target.value }))} /></label>
-                    <label>Bus<select value={studentEditForm.bus_id} onChange={e => setStudentEditForm(p => ({ ...p, bus_id: e.target.value }))}><option value="">Unassigned</option>{adminBuses.map(bus => <option key={bus.id} value={bus.id}>{bus.bus_number}</option>)}</select></label>
-                    <label>Pickup Stop<select value={studentEditForm.pickup_stop_id} onChange={e => setStudentEditForm(p => ({ ...p, pickup_stop_id: e.target.value }))}><option value="">Unassigned</option>{adminStops.map(stop => <option key={stop.id} value={stop.id}>{stop.stop_name || stop.name || `Stop ${stop.id}`}</option>)}</select></label>
-                    <label>Drop Stop<select value={studentEditForm.drop_stop_id} onChange={e => setStudentEditForm(p => ({ ...p, drop_stop_id: e.target.value }))}><option value="">Unassigned</option>{adminStops.map(stop => <option key={stop.id} value={stop.id}>{stop.stop_name || stop.name || `Stop ${stop.id}`}</option>)}</select></label>
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 18, justifyContent: "space-between" }}>
-                    <button type="button" className="figma-row-action primary" onClick={() => { const student = students.find(s => s.id === studentEditForm.id); if (student) { setStudentEditOpen(false); openFaceRegistration(student); } }}> {studentEditForm.has_face ? "Update Face" : "Register Face"} </button>
-                    <div style={{ display: "flex", gap: 10 }}>
-                      <button type="button" className="figma-row-action" onClick={() => setStudentEditOpen(false)} disabled={studentEditSaving}>Cancel</button>
-                      <button type="submit" className="figma-row-action primary" disabled={studentEditSaving}>{studentEditSaving ? "Saving…" : "Save Changes"}</button>
-                    </div>
-                  </div>
-                </form>
-              </div>
-            )}
 
             <div className="figma-student-list-wrap">
 
@@ -6395,8 +6791,8 @@ function App() {
                       <span role="columnheader">ID / CLASS</span>
                       <span role="columnheader">PARENT</span>
                       <span role="columnheader">ASSIGNED BUS</span>
-                      <span role="columnheader">EDIT</span>
-                      <span role="columnheader">DELETE</span>
+                      <span role="columnheader">FACE</span>
+                      <span role="columnheader">STATUS</span>
                       <span role="columnheader">ACTIONS</span>
                     </div>
 
@@ -6452,11 +6848,17 @@ function App() {
                           </div>
 
                           <div className="figma-student-cell" role="cell">
-                            <button type="button" className="figma-row-action primary" onClick={() => openStudentEdit(student)} aria-label={`Edit ${student.name}`}>EDIT</button>
+                            <span className={`figma-status-chip ${student.has_face ? "success" : "warning"}`}>
+                              <i aria-hidden="true"></i>
+                              {student.has_face ? "VERIFIED" : "PENDING"}
+                            </span>
                           </div>
 
                           <div className="figma-student-cell" role="cell">
-                            <button type="button" className="figma-row-action danger" onClick={() => deleteStudent(student)} aria-label={`Delete ${student.name}`}>DELETE</button>
+                            <span className={`figma-status-chip ${status === "ACTIVE" ? "success" : "neutral"}`}>
+                              <i aria-hidden="true"></i>
+                              {status}
+                            </span>
                           </div>
 
                           <div className="figma-student-actions" role="cell">
@@ -6470,6 +6872,15 @@ function App() {
                               {student.has_face ? "FACE" : "REGISTER"}
                             </button>
 
+                            <button
+                              type="button"
+                              className="figma-row-action danger"
+                              onClick={() => deleteStudent(student)}
+                              title="Delete student"
+                              aria-label={`Delete ${student.name}`}
+                            >
+                              DELETE
+                            </button>
                           </div>
                         </div>
                       );
@@ -6576,20 +6987,35 @@ function App() {
 
                         }
 
-                        const squareSize = Math.min(Math.max(face.width, face.height) * 1.35, video.videoWidth, video.videoHeight);
-                        const squareX = Math.max(0, Math.min(face.x - (squareSize - face.width) / 2, video.videoWidth - squareSize));
-                        const squareY = Math.max(0, Math.min(face.y - (squareSize - face.height) / 2, video.videoHeight - squareSize));
-
                         return (
 
                           <div
                             key={index}
                             className="face-box"
                             style={{
-                              left: `${(squareX / video.videoWidth) * 100}%`,
-                              top: `${(squareY / video.videoHeight) * 100}%`,
-                              width: `${(squareSize / video.videoWidth) * 100}%`,
-                              height: `${(squareSize / video.videoHeight) * 100}%`,
+                              left:
+                                `${(
+                                  face.x /
+                                  video.videoWidth
+                                ) * 100}%`,
+
+                              top:
+                                `${(
+                                  face.y /
+                                  video.videoHeight
+                                ) * 100}%`,
+
+                              width:
+                                `${(
+                                  face.width /
+                                  video.videoWidth
+                                ) * 100}%`,
+
+                              height:
+                                `${(
+                                  face.height /
+                                  video.videoHeight
+                                ) * 100}%`,
                             }}
                           >
 
@@ -6665,85 +7091,131 @@ function App() {
           />
         )}
 
+        {/* SYSTEM OVERVIEW */}
+
+        <section className="bus-info-card admin-reference-summary-card admin-dashboard-only">
+
+          <p className="section-label">
+            System Overview
+          </p>
+
+
+          <div className="bus-info-grid">
+
+            <div className="bus-info-item">
+
+              <span className="bus-info-icon">
+                👨‍🎓
+              </span>
+
+
+              <div>
+
+                <span>
+                  Students
+                </span>
+
+
+                <strong>
+                  {adminOverview.students ?? students.length}
+                </strong>
+
+              </div>
+
+            </div>
+
+
+            <div className="bus-info-item">
+
+              <span className="bus-info-icon">
+                🚌
+              </span>
+
+
+              <div>
+
+                <span>
+                  Buses
+                </span>
+
+
+                <strong>
+                  {adminOverview.buses ?? 0}
+                </strong>
+
+              </div>
+
+            </div>
+
+
+            <div className="bus-info-item">
+
+              <span className="bus-info-icon">
+                👨‍✈️
+              </span>
+
+
+              <div>
+
+                <span>
+                  Drivers
+                </span>
+
+
+                <strong>
+                  {adminOverview.drivers ?? 0}
+                </strong>
+
+              </div>
+
+            </div>
+
+
+            <div className="bus-info-item">
+
+              <span className="bus-info-icon">
+                👨‍👩‍👧
+              </span>
+
+
+              <div>
+
+                <span>
+                  Parents
+                </span>
+
+
+                <strong>
+                  {adminOverview.parents ?? 0}
+                </strong>
+
+              </div>
+
+            </div>
+
+          </div>
+
+        </section>
+
+
         {/* LIVE BUS TRACKING */}
 
-        <section
-          className="map-card admin-reference-map-card"
-          style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 170px)", minHeight: "520px", margin: 0 }}
-        >
+        <section className="map-card admin-reference-map-card admin-map-page admin-dashboard-only">
 
           <div
             style={{
               width: "100%",
-              flex: "1 1 auto",
-              height: "100%",
-              minHeight: "0",
+              minHeight: "350px",
               position: "relative",
-              overflow: "hidden",
             }}
           >
-
-            {/* Draggable System Overview: constrained to the map frame */}
-            <section
-              className="bus-info-card admin-reference-summary-card"
-              style={{
-                position: "absolute",
-                left: overviewPosition.x,
-                top: overviewPosition.y,
-                zIndex: 1000,
-                width: "min(360px, calc(100% - 32px))",
-                margin: 0,
-                maxHeight: "calc(100% - 32px)",
-                overflowY: "auto",
-                boxShadow: "0 8px 28px rgba(15, 23, 42, 0.22)",
-              }}
-            >
-              <p
-                className="section-label"
-                style={{ cursor: "grab", userSelect: "none", touchAction: "none" }}
-                onPointerDown={(event) => {
-                  event.preventDefault();
-                  event.currentTarget.setPointerCapture(event.pointerId);
-                  overviewDragRef.current = {
-                    pointerId: event.pointerId,
-                    startX: event.clientX,
-                    startY: event.clientY,
-                    startLeft: overviewPosition.x,
-                    startTop: overviewPosition.y,
-                  };
-                }}
-                onPointerMove={(event) => {
-                  const drag = overviewDragRef.current;
-                  if (!drag || drag.pointerId !== event.pointerId) return;
-                  const frame = event.currentTarget.parentElement.getBoundingClientRect();
-                  const panel = event.currentTarget.parentElement.querySelector(".admin-reference-summary-card").getBoundingClientRect();
-                  const nextX = drag.startLeft + event.clientX - drag.startX;
-                  const nextY = drag.startTop + event.clientY - drag.startY;
-                  setOverviewPosition({
-                    x: Math.max(0, Math.min(nextX, frame.width - panel.width)),
-                    y: Math.max(0, Math.min(nextY, frame.height - panel.height)),
-                  });
-                }}
-                onPointerUp={() => { overviewDragRef.current = null; }}
-                onPointerCancel={() => { overviewDragRef.current = null; }}
-              >
-                System Overview · Drag to move
-              </p>
-              <div className="bus-info-grid">
-                <div className="bus-info-item"><span className="bus-info-icon">👨‍🎓</span><div><span>Students</span><strong>{adminOverview.students ?? students.length}</strong></div></div>
-                <div className="bus-info-item"><span className="bus-info-icon">🚌</span><div><span>Buses</span><strong>{adminOverview.buses ?? 0}</strong></div></div>
-                <div className="bus-info-item"><span className="bus-info-icon">👨‍✈️</span><div><span>Drivers</span><strong>{adminOverview.drivers ?? 0}</strong></div></div>
-                <div className="bus-info-item"><span className="bus-info-icon">👨‍👩‍👧</span><div><span>Parents</span><strong>{adminOverview.parents ?? 0}</strong></div></div>
-              </div>
-            </section>
-
 
             <MapContainer
               center={adminMapView.center}
               zoom={adminMapView.zoom}
               style={{
                 width: "100%",
-                height: "100%",
+                height: "350px",
               }}
             >
 
@@ -6757,7 +7229,6 @@ function App() {
               />
 
               <Marker
-                icon={SCHOOL_MAP_ICON}
                 position={[
                   17.289612892928957,
                   76.86886054620065,
@@ -6774,7 +7245,6 @@ function App() {
 
                 <>
                   <Marker
-                    icon={BUS_MAP_ICON}
                     position={[
                       busLocation.latitude,
                       busLocation.longitude,
@@ -6860,7 +7330,7 @@ function App() {
 
         {/* ADMIN ACTIONS */}
 
-        <div className="parent-actions admin-reference-quick-access">
+        <div className="parent-actions admin-reference-quick-access admin-dashboard-only">
 
           <button
             className="action-card"
@@ -7009,6 +7479,8 @@ function App() {
             </div>
 
           </button>
+
+        </div>
 
         </div>
 

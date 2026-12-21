@@ -1014,6 +1014,48 @@ input {
   background: #111827;
 }
 
+.face-box {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  border: 2px solid #f59e0b;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.face-box.face-recognized {
+  border-color: #22c55e;
+  box-shadow: inset 0 0 0 1px rgba(20, 83, 45, .4);
+}
+
+.face-box.face-unknown {
+  border-color: #f59e0b;
+}
+
+.face-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px 6px;
+  border-radius: 0 0 5px 0;
+  background: rgba(17, 24, 39, .9);
+  color: #fff;
+  font-size: clamp(9px, 1.2vw, 12px);
+  font-weight: 750;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.face-recognized .face-label {
+  background: #15803d;
+}
+
+.face-unknown .face-label {
+  background: #b45309;
+}
 
 .camera-video {
   width: 100%;
@@ -3788,12 +3830,13 @@ main.parent-home.admin-home-root .admin-bottom-menu {
 }
 
 .driver-admin-style > .driver-face-card {
-  max-height: 150px !important;
-  overflow: hidden !important;
+  max-height: 420px !important;
+  overflow: visible !important;
 }
 
 .driver-admin-style > .driver-face-card .camera-container {
-  max-height: 85px !important;
+  height: 230px !important;
+  max-height: 230px !important;
 }
 
 .driver-admin-style > .driver-attendance-card,
@@ -4172,6 +4215,48 @@ main.parent-home.admin-home-root .admin-bottom-menu {
   inset: 0 !important;
   width: 100% !important;
   height: 100% !important;
+}
+
+.navigation-road-route {
+  stroke-dasharray: 14 10;
+  animation: navigation-route-flow 1.2s linear infinite;
+  filter: drop-shadow(0 3px 5px rgba(37, 99, 235, 0.24));
+}
+
+.navigation-stop-label {
+  border: 1px solid #dbe5f2 !important;
+  border-radius: 6px !important;
+  background: #fff !important;
+  color: #172235 !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.2) !important;
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  white-space: nowrap;
+}
+
+.navigation-stop-label::before {
+  border-right-color: #fff !important;
+}
+
+.navigation-leg-time-label {
+  border: 1px solid #fed7aa !important;
+  border-radius: 999px !important;
+  background: #fff7ed !important;
+  color: #9a3412 !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.2) !important;
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  white-space: nowrap;
+}
+
+.navigation-leg-time-label::before {
+  border-top-color: #fff7ed !important;
+}
+
+@keyframes navigation-route-flow {
+  to {
+    stroke-dashoffset: -24;
+  }
 }
 
 .admin-style-driver-map {
@@ -5197,6 +5282,12 @@ main.parent-home.admin-home-root .admin-bottom-menu {
   box-shadow:
     0 12px 28px rgba(15,23,42,.12),
     0 2px 7px rgba(15,23,42,.04) !important;
+}
+
+.driver-admin-dashboard .admin-style-floating-bus {
+  left: auto !important;
+  right: 14px !important;
+  width: min(270px, calc(100% - 28px)) !important;
 }
 
 .parent-admin-dashboard .admin-style-bus-icon,
@@ -9747,6 +9838,212 @@ body {
   line-height: 1.45;
 }
 
+.adm-attendance-bus-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.adm-attendance-bus-card {
+  display: flex;
+  min-width: 0;
+  min-height: 158px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 16px;
+  border: 1px solid #dfe7f1;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #fff, #f7faff);
+  color: #26344c;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+
+.adm-attendance-bus-card:hover,
+.adm-attendance-bus-card:focus-visible {
+  border-color: #7aa4f8;
+  box-shadow: 0 8px 20px rgba(37, 99, 235, .12);
+  outline: none;
+  transform: translateY(-2px);
+}
+
+.adm-attendance-bus-card-top {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.adm-attendance-bus-card > strong {
+  color: #172235;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.adm-attendance-bus-route,
+.adm-attendance-bus-summary,
+.adm-attendance-bus-action {
+  color: #71809a;
+  font-size: 11px;
+}
+
+.adm-attendance-bus-summary {
+  color: #334155;
+  font-weight: 700;
+}
+
+.adm-attendance-bus-action {
+  margin-top: auto;
+  color: #2563eb;
+  font-weight: 750;
+}
+
+.adm-attendance-overlay {
+  position: fixed;
+  z-index: 6000;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, .58);
+  backdrop-filter: blur(3px);
+}
+
+.adm-attendance-dialog {
+  display: flex;
+  width: min(760px, 100%);
+  max-height: min(86vh, 900px);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #e3e9f1;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, .28);
+}
+
+.adm-attendance-dialog-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px;
+  border-bottom: 1px solid #e8edf4;
+}
+
+.adm-attendance-dialog-header h3 {
+  margin: 4px 0;
+  color: #172235;
+  font-size: 20px;
+}
+
+.adm-attendance-dialog-header p {
+  margin: 4px 0 0;
+  color: #71809a;
+  font-size: 12px;
+}
+
+.adm-attendance-dialog-eyebrow {
+  color: #2563eb !important;
+  font-size: 10px !important;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+
+.adm-attendance-dialog-close {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #e1e7ef;
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.adm-attendance-dialog-list {
+  display: grid;
+  min-height: 0;
+  gap: 10px;
+  overflow-y: auto;
+  padding: 16px 22px 22px;
+  overscroll-behavior: contain;
+}
+
+.adm-attendance-record {
+  padding: 14px;
+  border: 1px solid #e6ebf2;
+  border-radius: 12px;
+  background: #fbfcfe;
+}
+
+.adm-attendance-record-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.adm-attendance-record-heading > div {
+  display: grid;
+  gap: 4px;
+}
+
+.adm-attendance-record-heading strong {
+  color: #172235;
+  font-size: 13px;
+}
+
+.adm-attendance-record-heading small,
+.adm-attendance-empty {
+  color: #71809a;
+  font-size: 11px;
+}
+
+.adm-attendance-record-details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #e8edf4;
+}
+
+.adm-attendance-record-details span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: #475569;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.adm-attendance-record-details strong {
+  color: #8792a3;
+  font-size: 9px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.adm-attendance-empty {
+  margin: 8px 0;
+  text-align: center;
+}
+
 .adm-table-scroll {
   width: 100%;
   overflow-x: auto;
@@ -10418,4 +10715,264 @@ body:has(.admin-clean-shell),
   min-width: 0 !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
+}
+
+/* Shared dashboard layout refinements for Parent and Driver. */
+.parent-admin-dashboard,
+.driver-admin-dashboard {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  height: 100dvh !important;
+  min-height: 0 !important;
+}
+
+.parent-admin-dashboard .admin-style-header,
+.driver-admin-dashboard .admin-style-header {
+  flex: 0 0 76px !important;
+}
+
+.parent-admin-dashboard .admin-style-workspace,
+.driver-admin-dashboard .admin-style-workspace {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  grid-template-columns: minmax(0, 1.15fr) minmax(390px, .85fr) !important;
+  padding: 16px 16px 92px !important;
+}
+
+.parent-admin-dashboard .admin-style-dashboard-panel,
+.driver-admin-dashboard .admin-style-dashboard-panel {
+  min-width: 0 !important;
+  min-height: 0 !important;
+  overflow: auto !important;
+  padding: 20px !important;
+}
+
+.parent-admin-dashboard .admin-style-eta-card,
+.driver-admin-dashboard .admin-style-eta-card {
+  display: block !important;
+  max-height: 220px !important;
+  overflow-y: auto !important;
+  margin-bottom: 12px !important;
+  padding: 14px !important;
+  border: 1px solid #e7edf5 !important;
+  border-radius: 13px !important;
+  background: #f7faff !important;
+}
+
+.admin-style-eta-card > strong {
+  color: #1b2940 !important;
+  font-size: 13px !important;
+}
+
+.admin-style-eta-note {
+  margin: 6px 0 !important;
+  color: #71809a !important;
+  font-size: 11px !important;
+  line-height: 1.45 !important;
+}
+
+.admin-style-eta-row {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto !important;
+  align-items: center !important;
+  gap: 12px !important;
+  padding: 8px 0 !important;
+  border-top: 1px solid #edf1f6 !important;
+}
+
+.admin-style-eta-row span {
+  min-width: 0 !important;
+  color: #42516a !important;
+  font-size: 12px !important;
+  line-height: 1.4 !important;
+  overflow-wrap: anywhere !important;
+}
+
+.admin-style-eta-row strong {
+  color: #172033 !important;
+  font-size: 12px !important;
+  white-space: nowrap !important;
+}
+
+.parent-map-summary-cards {
+  position: absolute !important;
+  z-index: 700 !important;
+  top: 72px !important;
+  left: 16px !important;
+  right: 16px !important;
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+}
+
+.parent-map-summary-cards .adm-metric-card {
+  min-width: 0 !important;
+  min-height: 68px !important;
+  padding: 10px 12px !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, .96) !important;
+  box-shadow: 0 5px 16px rgba(15, 23, 42, .08) !important;
+}
+
+.parent-map-summary-cards .adm-metric-card strong {
+  margin-top: 5px !important;
+  font-size: 12px !important;
+  line-height: 1.35 !important;
+}
+
+@media (max-width: 900px) {
+  .parent-admin-dashboard .admin-style-header,
+  .driver-admin-dashboard .admin-style-header {
+    flex-basis: 68px !important;
+  }
+
+  .parent-admin-dashboard .admin-style-workspace,
+  .driver-admin-dashboard .admin-style-workspace {
+    display: flex !important;
+    flex-direction: column !important;
+    overflow-y: auto !important;
+    gap: 12px !important;
+    padding: 12px 12px 94px !important;
+  }
+
+  .parent-admin-dashboard .admin-style-map-panel,
+  .driver-admin-dashboard .admin-style-map-panel {
+    flex: 0 0 46dvh !important;
+    min-height: 320px !important;
+    border-radius: 16px !important;
+  }
+
+  .parent-admin-dashboard .admin-style-dashboard-panel,
+  .driver-admin-dashboard .admin-style-dashboard-panel {
+    flex: 0 0 auto !important;
+    overflow: visible !important;
+    padding: 16px !important;
+  }
+
+  .parent-map-summary-cards {
+    top: 68px !important;
+    left: 10px !important;
+    right: 10px !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .parent-map-summary-cards .adm-metric-card:last-child {
+    grid-column: 1 / -1 !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .parent-admin-dashboard .admin-style-header,
+  .driver-admin-dashboard .admin-style-header {
+    padding: 0 10px !important;
+  }
+
+  .parent-admin-dashboard .admin-style-brand h1,
+  .driver-admin-dashboard .admin-style-brand h1 {
+    font-size: 18px !important;
+  }
+
+  .parent-admin-dashboard .admin-style-map-panel,
+  .driver-admin-dashboard .admin-style-map-panel {
+    flex-basis: 42dvh !important;
+    min-height: 290px !important;
+  }
+
+  .parent-map-summary-cards .adm-metric-card {
+    padding: 8px !important;
+  }
+
+  .parent-map-summary-cards .adm-metric-card > span {
+    font-size: 9px !important;
+  }
+
+  .admin-style-trip-buttons {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* Keep the Admin shell and its dashboard content in the same grid. */
+main.parent-home.admin-reference-dashboard.admin-clean-shell {
+  display: grid !important;
+  grid-template-columns: 236px minmax(0, 1fr) !important;
+  grid-template-rows: 74px minmax(0, 1fr) !important;
+  position: relative !important;
+  width: 100% !important;
+  height: 100dvh !important;
+  min-height: 0 !important;
+  max-height: 100dvh !important;
+  overflow: hidden !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-reference-header {
+  position: relative !important;
+  inset: auto !important;
+  grid-column: 2 !important;
+  grid-row: 1 !important;
+  width: 100% !important;
+  height: 74px !important;
+  min-height: 74px !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-sidebar {
+  position: relative !important;
+  inset: auto !important;
+  grid-column: 1 !important;
+  grid-row: 1 / 3 !important;
+  width: 236px !important;
+  height: 100% !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-clean-content {
+  position: relative !important;
+  grid-column: 2 !important;
+  grid-row: 2 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 24px 28px 32px !important;
+  overflow: auto !important;
+}
+
+@media (max-width: 1100px) and (min-width: 761px) {
+  main.parent-home.admin-reference-dashboard.admin-clean-shell {
+    grid-template-columns: 210px minmax(0, 1fr) !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-sidebar {
+    width: 210px !important;
+  }
+}
+
+@media (max-width: 760px) {
+  main.parent-home.admin-reference-dashboard.admin-clean-shell {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: 68px auto minmax(0, 1fr) !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-reference-header {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+    height: 68px !important;
+    min-height: 68px !important;
+    padding: 0 14px !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-sidebar {
+    grid-column: 1 !important;
+    grid-row: 2 !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: 88px !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-clean-content {
+    grid-column: 1 !important;
+    grid-row: 3 !important;
+    padding: 14px !important;
+  }
 }

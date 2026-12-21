@@ -40,6 +40,44 @@ class Phase3ApiTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_admin_attendance_supports_bus_filtering_fields(self):
+        admin = self.token("admin", "Admin@123")
+        response = self.client.get(
+            "/api/admin/attendance?date=2026-12-21",
+            headers=admin,
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertTrue(body["success"])
+        self.assertIn("attendance", body)
+        self.assertIn("date", body)
+
+        if body["attendance"]:
+            record = body["attendance"][0]
+            for field in (
+                "bus_id",
+                "bus_number",
+                "registration_number",
+                "route_name",
+                "pickup_stop_name",
+                "drop_stop_name",
+                "student_name",
+                "attendance_type",
+                "status",
+                "method",
+                "recorded_at",
+            ):
+                self.assertIn(field, record)
+
+    def test_admin_attendance_rejects_invalid_date(self):
+        admin = self.token("admin", "Admin@123")
+        response = self.client.get(
+            "/api/admin/attendance?date=12-21-2026",
+            headers=admin,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.get_json()["success"])
+
 
 if __name__ == "__main__":
     unittest.main()

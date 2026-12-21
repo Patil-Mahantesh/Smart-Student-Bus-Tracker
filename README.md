@@ -77,6 +77,9 @@ A Parent can then sign in and view only their linked child's assigned bus, chang
 - Pickup/drop notifications are created for the Parent accounts linked to a student after attendance is recorded.
 - Parent bus location access is checked server-side against the Parent–student–bus relationship.
 - Driver trip creation and GPS uploads are restricted to that Driver's active assignment.
+- Admin attendance records are grouped by bus; selecting a bus opens its date-filtered records in a scrollable dialog.
+- During a Driver trip, camera face boxes show the recognized student's name and code when matched; unrecognized faces are labeled accordingly.
+- Route Management can preview a driving route from the administrator's current location through the selected route's saved stops. This preview uses the public OSRM routing service, so the browser sends those coordinates to OSRM after the administrator requests the preview; a route is drawn only when the routing service returns road geometry.
 
 ## 5. Render deployment settings
 

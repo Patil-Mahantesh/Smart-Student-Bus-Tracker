@@ -500,7 +500,7 @@ def recognize_face():
 
                     "student_code": None,
 
-                    "name": "Unknown",
+                    "name": "Unknown Person",
 
                     "similarity":
                         round(

@@ -1,5 +1,5 @@
 from flask import Blueprint, request, jsonify
-from database import get_connection
+from database import ensure_route_institution_stops, get_connection
 from auth import role_required
 
 route_bp = Blueprint("route", __name__, url_prefix="/api/routes")
@@ -24,6 +24,7 @@ def create_route():
             (route_name, route_code or None, description),
         )
         route_id = cursor.lastrowid
+        ensure_route_institution_stops(connection, route_id)
 
         # Keep legacy clients working while ensuring every new route gets a code.
         if not route_code:

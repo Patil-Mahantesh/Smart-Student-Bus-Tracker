@@ -5,6 +5,11 @@ from werkzeug.security import generate_password_hash
 from config import Config
 
 
+INSTITUTION_STOP_NAME = "Shetty Institute of Technology"
+INSTITUTION_LATITUDE = 17.289612892928957
+INSTITUTION_LONGITUDE = 76.86886054620065
+
+
 def get_connection():
     """Create a SQLite connection with foreign-key enforcement."""
     connection = sqlite3.connect(Config.DATABASE_PATH)
@@ -32,6 +37,150 @@ def _add_column_if_missing(
             f"ALTER TABLE {table_name} "
             f"ADD COLUMN {column_name} {definition}"
         )
+
+
+def ensure_route_institution_stops(connection, route_id):
+    """Keep the institution as the first and final stop on a route."""
+    rows = connection.execute(
+        """
+        SELECT id, stop_name, latitude, longitude, stop_order, stop_type,
+               is_active
+        FROM stops
+        WHERE route_id = ?
+        ORDER BY stop_order ASC, id ASC
+        """,
+        (route_id,),
+    ).fetchall()
+
+    def is_institution_stop(row):
+        return (
+            str(row["stop_name"]).strip().casefold()
+            == INSTITUTION_STOP_NAME.casefold()
+            or (
+                abs(float(row["latitude"]) - INSTITUTION_LATITUDE) < 0.00005
+                and abs(float(row["longitude"]) - INSTITUTION_LONGITUDE) < 0.00005
+            )
+        )
+
+    institution_rows = [row for row in rows if is_institution_stop(row)]
+    active_institution_rows = [
+        row for row in institution_rows if row["is_active"]
+    ]
+    selected_rows = (
+        active_institution_rows
+        if len(active_institution_rows) >= 2
+        else institution_rows
+    )
+    required_stops = max(0, 2 - len(selected_rows))
+    next_order = max(
+        (int(row["stop_order"]) for row in rows),
+        default=0,
+    ) + 1
+
+    for offset in range(required_stops):
+        connection.execute(
+            """
+            INSERT INTO stops (
+                route_id, stop_name, latitude, longitude, stop_order,
+                stop_type, is_active
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                route_id,
+                INSTITUTION_STOP_NAME,
+                INSTITUTION_LATITUDE,
+                INSTITUTION_LONGITUDE,
+                next_order + offset,
+                "PICKUP" if len(selected_rows) + offset == 0 else "DROP",
+            ),
+        )
+
+    rows = connection.execute(
+        """
+        SELECT id, stop_name, latitude, longitude, stop_order, stop_type,
+               is_active
+        FROM stops
+        WHERE route_id = ?
+        ORDER BY stop_order ASC, id ASC
+        """,
+        (route_id,),
+    ).fetchall()
+    institution_rows = [row for row in rows if is_institution_stop(row)]
+    active_institution_rows = [
+        row for row in institution_rows if row["is_active"]
+    ]
+    candidates = (
+        active_institution_rows
+        if len(active_institution_rows) >= 2
+        else institution_rows
+    )
+    start_stop = candidates[0]
+    end_stop = candidates[-1]
+    endpoint_ids = {start_stop["id"], end_stop["id"]}
+
+    connection.execute(
+        """
+        UPDATE stops
+        SET stop_name = ?, latitude = ?, longitude = ?, stop_type = 'PICKUP',
+            is_active = 1
+        WHERE id = ?
+        """,
+        (
+            INSTITUTION_STOP_NAME,
+            INSTITUTION_LATITUDE,
+            INSTITUTION_LONGITUDE,
+            start_stop["id"],
+        ),
+    )
+    connection.execute(
+        """
+        UPDATE stops
+        SET stop_name = ?, latitude = ?, longitude = ?, stop_type = 'DROP',
+            is_active = 1
+        WHERE id = ?
+        """,
+        (
+            INSTITUTION_STOP_NAME,
+            INSTITUTION_LATITUDE,
+            INSTITUTION_LONGITUDE,
+            end_stop["id"],
+        ),
+    )
+
+    extra_institution_ids = [
+        row["id"] for row in institution_rows if row["id"] not in endpoint_ids
+    ]
+    if extra_institution_ids:
+        connection.executemany(
+            "UPDATE stops SET is_active = 0 WHERE id = ?",
+            [(stop_id,) for stop_id in extra_institution_ids],
+        )
+
+    middle_stops = [
+        row for row in rows
+        if row["id"] not in endpoint_ids
+        and row["id"] not in extra_institution_ids
+    ]
+    ordered_ids = [
+        start_stop["id"],
+        *(row["id"] for row in middle_stops if row["is_active"]),
+        end_stop["id"],
+        *(row["id"] for row in middle_stops if not row["is_active"]),
+        *extra_institution_ids,
+    ]
+
+    connection.execute(
+        "UPDATE stops SET stop_order = -1000000000 - id WHERE route_id = ?",
+        (route_id,),
+    )
+    connection.executemany(
+        "UPDATE stops SET stop_order = ? WHERE id = ?",
+        [
+            (stop_order, stop_id)
+            for stop_order, stop_id in enumerate(ordered_ids, start=1)
+        ],
+    )
 
 
 def _create_indexes(connection):
@@ -314,6 +463,12 @@ def migrate_core_schema(connection):
     _add_column_if_missing(
         connection, "trips", "trip_date", "DATE"
     )
+    _add_column_if_missing(
+        connection, "bus_locations", "heading", "REAL"
+    )
+    _add_column_if_missing(
+        connection, "bus_locations", "accuracy", "REAL"
+    )
 
     # Backfill migration values for existing records.
     connection.execute(
@@ -359,6 +514,9 @@ def migrate_core_schema(connection):
     # Unique-index creation will fail if existing data violates
     # the corresponding uniqueness constraint.
     _create_indexes(connection)
+
+    for route in connection.execute("SELECT id FROM routes").fetchall():
+        ensure_route_institution_stops(connection, route["id"])
 
 
 def initialize_database():
@@ -573,6 +731,8 @@ def initialize_database():
             latitude REAL NOT NULL,
             longitude REAL NOT NULL,
             speed REAL,
+            heading REAL,
+            accuracy REAL,
             recorded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (trip_id)
                 REFERENCES trips(id) ON DELETE CASCADE

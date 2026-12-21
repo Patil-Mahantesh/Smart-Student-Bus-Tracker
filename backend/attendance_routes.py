@@ -1,8 +1,7 @@
 from flask import Blueprint, request, jsonify, g
 from auth import role_required, token_required
 from database import get_connection
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 
 attendance_bp = Blueprint(
@@ -10,6 +9,8 @@ attendance_bp = Blueprint(
     __name__,
     url_prefix="/api/attendance"
 )
+
+INDIA_TIME = timezone(timedelta(hours=5, minutes=30))
 
 
 # =========================================================
@@ -149,7 +150,7 @@ def mark_attendance():
               AND travel_date = ?
         """, (
             student_id,
-            datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat(),
+            datetime.now(INDIA_TIME).date().isoformat(),
         )).fetchone()
 
 
@@ -264,7 +265,7 @@ def mark_attendance():
         # 7. Record attendance
         # -------------------------------------------------
 
-        local_now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        local_now = datetime.now(INDIA_TIME)
         recognized_at = local_now.strftime("%Y-%m-%d %H:%M:%S")
         attendance_date = local_now.date().isoformat()
 

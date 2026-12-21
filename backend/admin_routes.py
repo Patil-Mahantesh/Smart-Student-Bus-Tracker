@@ -366,9 +366,13 @@ def get_attendance():
                 s.name AS student_name,
                 s.class_name,
 
+                b.id AS bus_id,
                 b.bus_number,
+                b.registration_number,
                 r.route_name,
-                d.name AS driver_name
+                d.name AS driver_name,
+                pickup.stop_name AS pickup_stop_name,
+                dropoff.stop_name AS drop_stop_name
 
             FROM attendance a
 
@@ -386,6 +390,12 @@ def get_attendance():
 
             LEFT JOIN drivers d
                 ON d.id = t.driver_id
+
+            LEFT JOIN stops pickup
+                ON pickup.id = s.pickup_stop_id
+
+            LEFT JOIN stops dropoff
+                ON dropoff.id = s.drop_stop_id
 
             WHERE DATE(a.attendance_date) = DATE(?)
 
