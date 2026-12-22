@@ -78,6 +78,8 @@ A Parent can then sign in and view only their linked child's assigned bus, chang
 - Parent bus location access is checked server-side against the Parent–student–bus relationship.
 - Driver trip creation and GPS uploads are restricted to that Driver's active assignment.
 - Admin attendance records are grouped by bus; selecting a bus opens its date-filtered records in a scrollable dialog.
+- Admin can export attendance for a Monday–Sunday week as an Excel-compatible CSV, either for one bus or the whole fleet. The report includes recorded attendance events only; a missing record is not automatically an absence. The admin attendance API accepts inclusive date ranges up to 31 days.
+- Admin can create and edit students, buses, drivers, parents, routes, stops, and announcements, and deactivate/restore supported records. Deactivation preserves linked trip, attendance, and family history; editing or removing an announcement does not recall notifications already delivered to parents. Attendance and notification feeds remain read-only audit records.
 - During a Driver trip, camera face boxes show the recognized student's name and code when matched; unrecognized faces are labeled accordingly.
 - Route Management can preview a driving route from the administrator's current location through the selected route's saved stops. This preview uses the public OSRM routing service, so the browser sends those coordinates to OSRM after the administrator requests the preview; a route is drawn only when the routing service returns road geometry.
 

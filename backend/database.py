@@ -461,6 +461,9 @@ def migrate_core_schema(connection):
         connection, "parents", "mother_name", "TEXT"
     )
     _add_column_if_missing(
+        connection, "events", "is_active", "INTEGER NOT NULL DEFAULT 1"
+    )
+    _add_column_if_missing(
         connection, "trips", "trip_date", "DATE"
     )
     _add_column_if_missing(

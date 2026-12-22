@@ -33,6 +33,11 @@ def create_driver():
             "success": False,
             "message": "Username, password and name are required."
         }), 400
+    if len(password) < 8:
+        return jsonify({
+            "success": False,
+            "message": "Password must be at least 8 characters."
+        }), 400
 
     connection = get_connection()
 

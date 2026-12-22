@@ -21,16 +21,23 @@ parent_bp = Blueprint(
 def create_parent():
     data = request.get_json(silent=True) or {}
 
-    username = data.get("username", "").strip()
-    password = data.get("password", "")
-    name = data.get("name", "").strip()
-    phone = data.get("phone", "").strip()
-    email = data.get("email", "").strip()
+    username = str(data.get("username") or "").strip()
+    password = str(data.get("password") or "")
+    name = str(data.get("name") or "").strip()
+    father_name = str(data.get("father_name") or "").strip()
+    mother_name = str(data.get("mother_name") or "").strip()
+    phone = str(data.get("phone") or "").strip()
+    email = str(data.get("email") or "").strip()
 
     if not username or not password or not name:
         return jsonify({
             "status": "error",
             "message": "username, password and name are required"
+        }), 400
+    if len(password) < 8:
+        return jsonify({
+            "status": "error",
+            "message": "password must be at least 8 characters"
         }), 400
 
     connection = get_connection()
@@ -65,10 +72,10 @@ def create_parent():
         cursor = connection.execute(
             """
             INSERT INTO parents
-            (user_id, name, phone, email)
-            VALUES (?, ?, ?, ?)
+            (user_id, name, father_name, mother_name, phone, email)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (user_id, name, phone, email)
+            (user_id, name, father_name, mother_name, phone, email)
         )
 
         parent_id = cursor.lastrowid

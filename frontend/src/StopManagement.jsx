@@ -240,6 +240,7 @@ export default function StopManagement({
     useState("");
 
   const [routeFormOpen, setRouteFormOpen] = useState(false);
+  const [editingRoute, setEditingRoute] = useState(null);
   const [newRouteName, setNewRouteName] = useState("");
   const [newRouteCode, setNewRouteCode] = useState("");
   const [newRouteDescription, setNewRouteDescription] = useState("");
@@ -721,7 +722,7 @@ export default function StopManagement({
   };
 
 
-  const createRoute = async (event) => {
+  const saveRoute = async (event) => {
     event.preventDefault();
     setError("");
     setMessage("");
@@ -730,9 +731,14 @@ export default function StopManagement({
       return;
     }
     setLoading(true);
+    const routeId = editingRoute?.id;
     try {
-      const response = await fetch(`${API_BASE}/api/routes`, {
-        method: "POST",
+      const response = await fetch(
+        routeId
+          ? `${API_BASE}/api/routes/${routeId}`
+          : `${API_BASE}/api/routes`,
+        {
+        method: routeId ? "PATCH" : "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
@@ -742,19 +748,83 @@ export default function StopManagement({
           route_code: newRouteCode.trim().toUpperCase(),
           description: newRouteDescription.trim(),
         }),
-      });
+        }
+      );
       const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Unable to create route.");
-      setMessage(data.message || "Route created successfully.");
+      if (!response.ok) {
+        throw new Error(data.message || data.error || "Unable to save route.");
+      }
+      setMessage(data.message || (routeId ? "Route updated successfully." : "Route created successfully."));
       setNewRouteName("");
       setNewRouteCode("");
       setNewRouteDescription("");
+      setEditingRoute(null);
       setRouteFormOpen(false);
       await onRoutesChanged?.();
-      const createdRouteId = data.data?.id || data.route?.id || data.id || data.route_id;
-      if (createdRouteId) setSelectedRouteId(String(createdRouteId));
-    } catch (createError) {
-      setError(createError.message || "Unable to create route.");
+      const savedRouteId = data.data?.id || data.route?.id || data.id || data.route_id || routeId;
+      if (savedRouteId) setSelectedRouteId(String(savedRouteId));
+    } catch (saveError) {
+      setError(saveError.message || "Unable to save route.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const deactivateRoute = async () => {
+    const route = currentRoute;
+    if (!route || !window.confirm(
+      `Deactivate route "${route.route_name}"? Saved stops and trip history will be preserved.`
+    )) {
+      return;
+    }
+
+    setError("");
+    setMessage("");
+    setLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/routes/${route.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || data.error || "Unable to deactivate route.");
+      }
+      setMessage(data.message || "Route deactivated successfully.");
+      setSelectedRouteId("");
+      setEditingRoute(null);
+      setRouteFormOpen(false);
+      resetForm();
+      await onRoutesChanged?.();
+    } catch (deleteError) {
+      setError(deleteError.message || "Unable to deactivate route.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const restoreRoute = async (route) => {
+    setError("");
+    setMessage("");
+    setLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/routes/${route.id}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ is_active: 1 }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || data.error || "Unable to restore route.");
+      }
+      await onRoutesChanged?.();
+      setSelectedRouteId(String(route.id));
+      setMessage(data.message || "Route restored successfully.");
+    } catch (restoreError) {
+      setError(restoreError.message || "Unable to restore route.");
     } finally {
       setLoading(false);
     }
@@ -857,18 +927,85 @@ export default function StopManagement({
 
           <button
             type="button"
-            onClick={() => setRouteFormOpen((open) => !open)}
+            onClick={() => {
+              if (routeFormOpen) {
+                setRouteFormOpen(false);
+                setEditingRoute(null);
+                return;
+              }
+              setEditingRoute(null);
+              setNewRouteName("");
+              setNewRouteCode("");
+              setNewRouteDescription("");
+              setRouteFormOpen(true);
+            }}
             style={{ marginTop: "12px", border: 0, borderRadius: "9px", padding: "10px 12px", background: "#2563eb", color: "#fff", fontWeight: 700, cursor: "pointer" }}
           >
-            {routeFormOpen ? "Close Add Route" : "+ Create Route"}
+            {routeFormOpen ? "Close Route Form" : "+ Create Route"}
           </button>
 
+          {editingRoute && (
+            <button
+              type="button"
+              className="crud-edit-backdrop"
+              aria-hidden="true"
+              tabIndex={-1}
+              onClick={() => {
+                setRouteFormOpen(false);
+                setEditingRoute(null);
+              }}
+              disabled={loading}
+            />
+          )}
+
           {routeFormOpen && (
-            <form onSubmit={createRoute} style={{ marginTop: "12px", display: "grid", gap: "8px" }}>
-              <input value={newRouteName} onChange={(event) => setNewRouteName(event.target.value)} placeholder="Route name" required />
+            <form
+              onSubmit={saveRoute}
+              className={editingRoute ? "crud-edit-dialog" : undefined}
+              role={editingRoute ? "dialog" : undefined}
+              aria-modal={editingRoute ? "true" : undefined}
+              aria-labelledby={editingRoute ? "route-edit-title" : undefined}
+              style={{ marginTop: "12px", display: "grid", gap: "8px" }}
+            >
+              {editingRoute && (
+                <button
+                  type="button"
+                  className="crud-edit-close"
+                  aria-label="Close route editor"
+                  onClick={() => {
+                    setRouteFormOpen(false);
+                    setEditingRoute(null);
+                  }}
+                  disabled={loading}
+                >
+                  ×
+                </button>
+              )}
+              <strong id={editingRoute ? "route-edit-title" : undefined}>
+                {editingRoute ? "Edit route" : "Create route"}
+              </strong>
+              <input
+                value={newRouteName}
+                onChange={(event) => setNewRouteName(event.target.value)}
+                placeholder="Route name"
+                required
+                autoFocus={Boolean(editingRoute)}
+              />
               <input value={newRouteCode} onChange={(event) => setNewRouteCode(event.target.value)} placeholder="Unique route code (e.g. RTE-001)" required />
               <input value={newRouteDescription} onChange={(event) => setNewRouteDescription(event.target.value)} placeholder="Description (optional)" />
-              <button type="submit" disabled={loading}>{loading ? "Saving…" : "Save Route"}</button>
+              <button type="submit" disabled={loading}>{loading ? "Saving…" : editingRoute ? "Save Changes" : "Save Route"}</button>
+              {editingRoute && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRouteFormOpen(false);
+                    setEditingRoute(null);
+                  }}
+                  disabled={loading}
+                >
+                  Cancel
+                </button>
+              )}
             </form>
           )}
 
@@ -897,6 +1034,8 @@ export default function StopManagement({
               event.target.value
             );
 
+            setEditingRoute(null);
+            setRouteFormOpen(false);
             resetForm();
 
           }}
@@ -919,7 +1058,9 @@ export default function StopManagement({
             Select route
           </option>
 
-          {routes.map(route => (
+          {routes
+            .filter((route) => Number(route.is_active) !== 0)
+            .map(route => (
 
             <option
               key={route.id}
@@ -932,6 +1073,94 @@ export default function StopManagement({
 
         </select>
 
+        {routes.some((route) => Number(route.is_active) === 0) && (
+          <div style={{ marginTop: "12px", display: "grid", gap: "6px" }}>
+            <strong style={{ fontSize: "11px" }}>Inactive routes</strong>
+            {routes
+              .filter((route) => Number(route.is_active) === 0)
+              .map((route) => (
+                <div
+                  key={`inactive-${route.id}`}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                    padding: "8px",
+                    borderRadius: "8px",
+                    background: "#f8fafc",
+                  }}
+                >
+                  <span>{route.route_name}</span>
+                  <button
+                    type="button"
+                    onClick={() => restoreRoute(route)}
+                    disabled={loading}
+                  >
+                    Restore
+                  </button>
+                </div>
+              ))}
+          </div>
+        )}
+
+        {currentRoute && (
+          <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingRoute(currentRoute);
+                setNewRouteName(currentRoute.route_name || "");
+                setNewRouteCode(currentRoute.route_code || "");
+                setNewRouteDescription(currentRoute.description || "");
+                setRouteFormOpen(true);
+              }}
+            >
+              Edit Route
+            </button>
+            <button
+              type="button"
+              onClick={deactivateRoute}
+              disabled={loading}
+            >
+              Deactivate Route
+            </button>
+          </div>
+        )}
+
+        {editingStopId && (
+          <button
+            type="button"
+            className="crud-edit-backdrop"
+            aria-hidden="true"
+            tabIndex={-1}
+            onClick={resetForm}
+            disabled={loading}
+          />
+        )}
+
+        <div
+          className={editingStopId ? "crud-edit-dialog" : undefined}
+          role={editingStopId ? "dialog" : undefined}
+          aria-modal={editingStopId ? "true" : undefined}
+          aria-labelledby={editingStopId ? "stop-edit-title" : undefined}
+        >
+        {editingStopId && (
+          <>
+            <button
+              type="button"
+              className="crud-edit-close"
+              aria-label="Close stop editor"
+              onClick={resetForm}
+              disabled={loading}
+            >
+              ×
+            </button>
+            <h3 id="stop-edit-title" style={{ margin: "0 42px 12px 0" }}>
+              Edit stop
+            </h3>
+          </>
+        )}
 
         {/* Stop name */}
 
@@ -1076,6 +1305,45 @@ export default function StopManagement({
           }}
         />
 
+        {editingStopId && location && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: "8px",
+              marginTop: "12px",
+            }}
+          >
+            <label style={{ display: "grid", gap: "5px", color: "#47566f", fontSize: "11px", fontWeight: 800 }}>
+              Latitude
+              <input
+                type="number"
+                step="any"
+                value={location.latitude}
+                onChange={(event) =>
+                  setLocation((previous) => ({
+                    ...previous,
+                    latitude: Number(event.target.value),
+                  }))
+                }
+              />
+            </label>
+            <label style={{ display: "grid", gap: "5px", color: "#47566f", fontSize: "11px", fontWeight: 800 }}>
+              Longitude
+              <input
+                type="number"
+                step="any"
+                value={location.longitude}
+                onChange={(event) =>
+                  setLocation((previous) => ({
+                    ...previous,
+                    longitude: Number(event.target.value),
+                  }))
+                }
+              />
+            </label>
+          </div>
+        )}
 
         {/* Selected location */}
 
@@ -1197,6 +1465,7 @@ export default function StopManagement({
             <button
               type="button"
               onClick={resetForm}
+              disabled={loading}
               style={{
                 minHeight: "43px",
                 border:
@@ -1247,6 +1516,7 @@ export default function StopManagement({
 
         </div>
 
+        </div>
 
         {/* Existing stops */}
 

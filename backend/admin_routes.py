@@ -1,6 +1,7 @@
 from datetime import date, datetime
 
 from flask import Blueprint, g, jsonify, request
+from werkzeug.security import generate_password_hash
 
 from auth import role_required
 from database import get_connection
@@ -11,6 +12,20 @@ admin_bp = Blueprint("admin", __name__, url_prefix="/api/admin")
 
 def _row_dicts(rows):
     return [dict(row) for row in rows]
+
+
+def _active_flag(value):
+    if value is True or value == 1 or value == "1":
+        return 1
+    if value is False or value == 0 or value == "0":
+        return 0
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "active", "yes"):
+            return 1
+        if normalized in ("false", "inactive", "no"):
+            return 0
+    return None
 
 
 # ============================================================
@@ -86,8 +101,13 @@ def get_buses():
     connection = get_connection()
 
     try:
+        active_filter = (
+            ""
+            if request.args.get("include_inactive") == "1"
+            else "WHERE b.is_active = 1"
+        )
         rows = connection.execute(
-            """
+            f"""
             SELECT
                 b.id,
                 b.bus_number,
@@ -155,7 +175,7 @@ def get_buses():
             LEFT JOIN routes r
                 ON r.id = active_route.route_id
 
-            WHERE b.is_active = 1
+            {active_filter}
 
             ORDER BY b.id DESC
             """
@@ -216,8 +236,6 @@ def get_drivers():
             LEFT JOIN buses b
                 ON b.id = a.bus_id
 
-            WHERE d.is_active = 1
-
             ORDER BY d.id DESC
             """
         ).fetchall()
@@ -227,6 +245,189 @@ def get_drivers():
             "drivers": _row_dicts(rows),
         }), 200
 
+    finally:
+        connection.close()
+
+
+@admin_bp.put("/drivers/<int:driver_id>")
+@role_required("ADMIN")
+def update_driver(driver_id):
+    data = request.get_json(silent=True) or {}
+    connection = get_connection()
+
+    try:
+        driver = connection.execute(
+            "SELECT id, user_id FROM drivers WHERE id = ?",
+            (driver_id,),
+        ).fetchone()
+        if not driver:
+            return jsonify({"success": False, "message": "Driver not found."}), 404
+
+        updates = {}
+        for field in ("name", "phone", "license_number"):
+            if field in data:
+                value = str(data[field] or "").strip()
+                if field == "name" and not value:
+                    return jsonify({
+                        "success": False,
+                        "message": "Driver name is required.",
+                    }), 400
+                updates[field] = value or None
+
+        if "username" in data:
+            username = str(data["username"] or "").strip()
+            if not username:
+                return jsonify({
+                    "success": False,
+                    "message": "Username is required.",
+                }), 400
+            duplicate = connection.execute(
+                "SELECT id FROM users WHERE username = ? AND id != ?",
+                (username, driver["user_id"]),
+            ).fetchone()
+            if duplicate:
+                return jsonify({
+                    "success": False,
+                    "message": "Username already exists.",
+                }), 409
+            connection.execute(
+                "UPDATE users SET username = ? WHERE id = ?",
+                (username, driver["user_id"]),
+            )
+
+        if data.get("password"):
+            password = str(data["password"])
+            if len(password) < 8:
+                return jsonify({
+                    "success": False,
+                    "message": "Password must be at least 8 characters.",
+                }), 400
+            connection.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (generate_password_hash(password), driver["user_id"]),
+            )
+
+        if "is_active" in data:
+            is_active = _active_flag(data["is_active"])
+            if is_active is None:
+                return jsonify({
+                    "success": False,
+                    "message": "is_active must be a boolean value.",
+                }), 400
+            if not is_active:
+                active_trip = connection.execute(
+                    """
+                    SELECT 1 FROM trips
+                    WHERE driver_id = ? AND status = 'IN_PROGRESS'
+                    LIMIT 1
+                    """,
+                    (driver_id,),
+                ).fetchone()
+                if active_trip:
+                    return jsonify({
+                        "success": False,
+                        "message": "A driver with an active trip cannot be deactivated.",
+                    }), 409
+            connection.execute(
+                "UPDATE drivers SET is_active = ? WHERE id = ?",
+                (is_active, driver_id),
+            )
+            connection.execute(
+                "UPDATE users SET is_active = ? WHERE id = ?",
+                (is_active, driver["user_id"]),
+            )
+            if not is_active:
+                connection.execute(
+                    """
+                    UPDATE driver_bus_assignments
+                    SET is_active = 0, assigned_until = CURRENT_TIMESTAMP
+                    WHERE driver_id = ? AND is_active = 1
+                    """,
+                    (driver_id,),
+                )
+
+        if updates:
+            assignments = ", ".join(f"{field} = ?" for field in updates)
+            connection.execute(
+                f"UPDATE drivers SET {assignments} WHERE id = ?",
+                (*updates.values(), driver_id),
+            )
+
+        if not updates and not any(
+            field in data for field in ("username", "password", "is_active")
+        ):
+            return jsonify({
+                "success": False,
+                "message": "Provide at least one driver field to update.",
+            }), 400
+
+        connection.commit()
+        return jsonify({"success": True, "message": "Driver updated successfully."})
+    except Exception as error:
+        connection.rollback()
+        return jsonify({
+            "success": False,
+            "message": "Unable to update driver.",
+            "error": str(error),
+        }), 500
+    finally:
+        connection.close()
+
+
+@admin_bp.delete("/drivers/<int:driver_id>")
+@role_required("ADMIN")
+def delete_driver(driver_id):
+    connection = get_connection()
+    try:
+        driver = connection.execute(
+            "SELECT id, user_id FROM drivers WHERE id = ?",
+            (driver_id,),
+        ).fetchone()
+        if not driver:
+            return jsonify({"success": False, "message": "Driver not found."}), 404
+
+        active_trip = connection.execute(
+            """
+            SELECT 1 FROM trips
+            WHERE driver_id = ? AND status = 'IN_PROGRESS'
+            LIMIT 1
+            """,
+            (driver_id,),
+        ).fetchone()
+        if active_trip:
+            return jsonify({
+                "success": False,
+                "message": "A driver with an active trip cannot be deactivated.",
+            }), 409
+
+        connection.execute(
+            "UPDATE drivers SET is_active = 0 WHERE id = ?",
+            (driver_id,),
+        )
+        connection.execute(
+            "UPDATE users SET is_active = 0 WHERE id = ?",
+            (driver["user_id"],),
+        )
+        connection.execute(
+            """
+            UPDATE driver_bus_assignments
+            SET is_active = 0, assigned_until = CURRENT_TIMESTAMP
+            WHERE driver_id = ? AND is_active = 1
+            """,
+            (driver_id,),
+        )
+        connection.commit()
+        return jsonify({
+            "success": True,
+            "message": "Driver account deactivated; trip history was preserved.",
+        })
+    except Exception as error:
+        connection.rollback()
+        return jsonify({
+            "success": False,
+            "message": "Unable to deactivate driver.",
+            "error": str(error),
+        }), 500
     finally:
         connection.close()
 
@@ -281,6 +482,136 @@ def get_parents():
         connection.close()
 
 
+@admin_bp.put("/parents/<int:parent_id>")
+@role_required("ADMIN")
+def update_parent(parent_id):
+    data = request.get_json(silent=True) or {}
+    connection = get_connection()
+
+    try:
+        parent = connection.execute(
+            "SELECT id, user_id FROM parents WHERE id = ?",
+            (parent_id,),
+        ).fetchone()
+        if not parent:
+            return jsonify({"success": False, "message": "Parent not found."}), 404
+
+        updates = {}
+        for field in ("name", "father_name", "mother_name", "phone", "email"):
+            if field in data:
+                value = str(data[field] or "").strip()
+                if field == "name" and not value:
+                    return jsonify({
+                        "success": False,
+                        "message": "Parent name is required.",
+                    }), 400
+                updates[field] = value or None
+
+        if "username" in data:
+            username = str(data["username"] or "").strip()
+            if not username:
+                return jsonify({
+                    "success": False,
+                    "message": "Username is required.",
+                }), 400
+            duplicate = connection.execute(
+                "SELECT id FROM users WHERE username = ? AND id != ?",
+                (username, parent["user_id"]),
+            ).fetchone()
+            if duplicate:
+                return jsonify({
+                    "success": False,
+                    "message": "Username already exists.",
+                }), 409
+            connection.execute(
+                "UPDATE users SET username = ? WHERE id = ?",
+                (username, parent["user_id"]),
+            )
+
+        if data.get("password"):
+            password = str(data["password"])
+            if len(password) < 8:
+                return jsonify({
+                    "success": False,
+                    "message": "Password must be at least 8 characters.",
+                }), 400
+            connection.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (generate_password_hash(password), parent["user_id"]),
+            )
+
+        if "is_active" in data:
+            is_active = _active_flag(data["is_active"])
+            if is_active is None:
+                return jsonify({
+                    "success": False,
+                    "message": "is_active must be a boolean value.",
+                }), 400
+            connection.execute(
+                "UPDATE users SET is_active = ? WHERE id = ?",
+                (is_active, parent["user_id"]),
+            )
+
+        if updates:
+            assignments = ", ".join(f"{field} = ?" for field in updates)
+            connection.execute(
+                f"UPDATE parents SET {assignments} WHERE id = ?",
+                (*updates.values(), parent_id),
+            )
+
+        if not updates and not any(
+            field in data for field in ("username", "password", "is_active")
+        ):
+            return jsonify({
+                "success": False,
+                "message": "Provide at least one parent field to update.",
+            }), 400
+
+        connection.commit()
+        return jsonify({"success": True, "message": "Parent updated successfully."})
+    except Exception as error:
+        connection.rollback()
+        return jsonify({
+            "success": False,
+            "message": "Unable to update parent.",
+            "error": str(error),
+        }), 500
+    finally:
+        connection.close()
+
+
+@admin_bp.delete("/parents/<int:parent_id>")
+@role_required("ADMIN")
+def delete_parent(parent_id):
+    connection = get_connection()
+    try:
+        parent = connection.execute(
+            "SELECT id, user_id FROM parents WHERE id = ?",
+            (parent_id,),
+        ).fetchone()
+        if not parent:
+            return jsonify({"success": False, "message": "Parent not found."}), 404
+
+        connection.execute(
+            "UPDATE users SET is_active = 0 WHERE id = ?",
+            (parent["user_id"],),
+        )
+        connection.commit()
+        return jsonify({
+            "success": True,
+            "message": "Parent account deactivated; linked students and history were preserved.",
+        })
+    except Exception as error:
+        connection.rollback()
+        return jsonify({
+            "success": False,
+            "message": "Unable to deactivate parent.",
+            "error": str(error),
+        }), 500
+    finally:
+        connection.close()
+
+
 # ============================================================
 # ROUTE MANAGEMENT DATA
 # ============================================================
@@ -291,8 +622,13 @@ def get_routes():
     connection = get_connection()
 
     try:
+        active_filter = (
+            ""
+            if request.args.get("include_inactive") == "1"
+            else "WHERE r.is_active = 1"
+        )
         rows = connection.execute(
-            """
+            f"""
             SELECT
                 r.id,
                 r.route_name,
@@ -308,7 +644,7 @@ def get_routes():
                 ON s.route_id = r.id
                 AND s.is_active = 1
 
-            WHERE r.is_active = 1
+            {active_filter}
 
             GROUP BY r.id
 
@@ -332,19 +668,67 @@ def get_routes():
 @admin_bp.get("/attendance")
 @role_required("ADMIN")
 def get_attendance():
+    start_date_param = request.args.get("start_date")
+    end_date_param = request.args.get("end_date")
 
-    requested_date = (
-        request.args.get("date") or date.today().isoformat()
-    ).strip()
+    if start_date_param or end_date_param:
+        if not start_date_param or not end_date_param:
+            return jsonify({
+                "success": False,
+                "message": "start_date and end_date must be provided together",
+            }), 400
 
-    try:
-        datetime.strptime(requested_date, "%Y-%m-%d")
+        start_date_param = start_date_param.strip()
+        end_date_param = end_date_param.strip()
 
-    except ValueError:
-        return jsonify({
-            "success": False,
-            "message": "date must use YYYY-MM-DD format",
-        }), 400
+        try:
+            start_date = datetime.strptime(
+                start_date_param, "%Y-%m-%d"
+            ).date()
+            end_date = datetime.strptime(
+                end_date_param, "%Y-%m-%d"
+            ).date()
+        except ValueError:
+            return jsonify({
+                "success": False,
+                "message": "start_date and end_date must use YYYY-MM-DD format",
+            }), 400
+
+        if end_date < start_date:
+            return jsonify({
+                "success": False,
+                "message": "end_date must be on or after start_date",
+            }), 400
+
+        if (end_date - start_date).days > 30:
+            return jsonify({
+                "success": False,
+                "message": "date range cannot exceed 31 days",
+            }), 400
+
+        date_filter = (
+            "WHERE DATE(a.attendance_date) "
+            "BETWEEN DATE(?) AND DATE(?)"
+        )
+        date_parameters = (
+            start_date.isoformat(),
+            end_date.isoformat(),
+        )
+    else:
+        requested_date = (
+            request.args.get("date") or date.today().isoformat()
+        ).strip()
+
+        try:
+            datetime.strptime(requested_date, "%Y-%m-%d")
+        except ValueError:
+            return jsonify({
+                "success": False,
+                "message": "date must use YYYY-MM-DD format",
+            }), 400
+
+        date_filter = "WHERE DATE(a.attendance_date) = DATE(?)"
+        date_parameters = (requested_date,)
 
     connection = get_connection()
 
@@ -397,21 +781,27 @@ def get_attendance():
             LEFT JOIN stops dropoff
                 ON dropoff.id = s.drop_stop_id
 
-            WHERE DATE(a.attendance_date) = DATE(?)
+            {date_filter}
 
             ORDER BY
                 COALESCE(a.recognized_at, a.recorded_at) DESC,
                 a.id DESC
-            """,
-            (requested_date,),
+            """.format(date_filter=date_filter),
+            date_parameters,
         ).fetchall()
 
-        return jsonify({
+        response_data = {
             "success": True,
-            "date": requested_date,
             "count": len(rows),
             "attendance": _row_dicts(rows),
-        }), 200
+        }
+        if start_date_param and end_date_param:
+            response_data["start_date"] = start_date_param
+            response_data["end_date"] = end_date_param
+        else:
+            response_data["date"] = requested_date
+
+        return jsonify(response_data), 200
 
     finally:
         connection.close()
@@ -485,8 +875,13 @@ def get_announcements():
     connection = get_connection()
 
     try:
+        active_filter = (
+            ""
+            if request.args.get("include_inactive") == "1"
+            else "WHERE e.is_active = 1"
+        )
         rows = connection.execute(
-            """
+            f"""
             SELECT
                 e.id,
                 e.title,
@@ -500,6 +895,8 @@ def get_announcements():
 
             LEFT JOIN users u
                 ON u.id = e.created_by
+
+            {active_filter}
 
             ORDER BY
                 e.event_date DESC,
@@ -515,6 +912,117 @@ def get_announcements():
             "count": len(rows),
         }), 200
 
+    finally:
+        connection.close()
+
+
+@admin_bp.put("/announcements/<int:announcement_id>")
+@role_required("ADMIN")
+def update_announcement(announcement_id):
+    data = request.get_json(silent=True) or {}
+    title = str(data.get("title") or "").strip() if "title" in data else None
+    message = str(data.get("message") or "").strip() if "message" in data else None
+    event_date = (
+        str(data.get("event_date") or "").strip() or None
+        if "event_date" in data
+        else None
+    )
+    is_active = _active_flag(data["is_active"]) if "is_active" in data else None
+
+    if "is_active" in data and is_active is None:
+        return jsonify({
+            "success": False,
+            "message": "is_active must be a boolean value.",
+        }), 400
+    if (title is None) != (message is None) or (
+        title is not None and (not title or not message)
+    ):
+        return jsonify({
+            "success": False,
+            "message": "Announcement title and message are required.",
+        }), 400
+    if title is None and event_date is None and is_active is None:
+        return jsonify({
+            "success": False,
+            "message": "Provide announcement fields to update.",
+        }), 400
+
+    connection = get_connection()
+    try:
+        event = connection.execute(
+            "SELECT id FROM events WHERE id = ?",
+            (announcement_id,),
+        ).fetchone()
+        if not event:
+            return jsonify({
+                "success": False,
+                "message": "Announcement not found.",
+            }), 404
+
+        fields = []
+        values = []
+        if title is not None:
+            fields.extend(("title = ?", "description = ?"))
+            values.extend((title, message))
+        if event_date:
+            fields.append("event_date = ?")
+            values.append(event_date)
+        if is_active is not None:
+            fields.append("is_active = ?")
+            values.append(is_active)
+        values.append(announcement_id)
+        connection.execute(
+            f"UPDATE events SET {', '.join(fields)} WHERE id = ?",
+            values,
+        )
+
+        connection.commit()
+        return jsonify({
+            "success": True,
+            "message": (
+                "Announcement restored."
+                if is_active == 1 and title is None
+                else "Announcement updated. Notifications already delivered remain unchanged."
+            ),
+        })
+    except Exception as error:
+        connection.rollback()
+        return jsonify({
+            "success": False,
+            "message": "Unable to update announcement.",
+            "error": str(error),
+        }), 500
+    finally:
+        connection.close()
+
+
+@admin_bp.delete("/announcements/<int:announcement_id>")
+@role_required("ADMIN")
+def delete_announcement(announcement_id):
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            "UPDATE events SET is_active = 0 WHERE id = ? AND is_active = 1",
+            (announcement_id,),
+        )
+        if cursor.rowcount == 0:
+            return jsonify({
+                "success": False,
+                "message": "Announcement not found or already deleted.",
+            }), 404
+
+        connection.commit()
+        return jsonify({
+            "success": True,
+            "message": "Announcement removed from the Admin list; sent notifications were preserved.",
+        })
+    except Exception as error:
+        connection.rollback()
+        return jsonify({
+            "success": False,
+            "message": "Unable to remove announcement.",
+            "error": str(error),
+        }), 500
     finally:
         connection.close()
 

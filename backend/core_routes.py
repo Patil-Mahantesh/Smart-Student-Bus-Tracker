@@ -388,7 +388,7 @@ def patch_bus(bus_id):
     data = request.get_json(silent=True) or {}
     connection = get_connection()
     try:
-        get_row(connection, "buses", bus_id, "Bus")
+        bus = get_row(connection, "buses", bus_id, "Bus")
         fields = []
         values = []
         for field in ("bus_number", "registration_number", "capacity", "status", "is_active"):
@@ -397,12 +397,24 @@ def patch_bus(bus_id):
                 values.append(data[field])
         if "driver_id" in data:
             driver_id = require_id(data, "driver_id")
-            get_row(connection, "drivers", driver_id, "Driver")
+            driver = get_row(connection, "drivers", driver_id, "Driver")
+            if not bus["is_active"] or not driver["is_active"]:
+                raise DomainValidationError(
+                    "Only active buses and drivers can be assigned.",
+                    "INACTIVE_ASSIGNMENT",
+                    409,
+                )
             connection.execute("UPDATE driver_bus_assignments SET is_active = 0, assigned_until = CURRENT_TIMESTAMP WHERE (bus_id = ? OR driver_id = ?) AND is_active = 1", (bus_id, driver_id))
             connection.execute("INSERT INTO driver_bus_assignments (driver_id, bus_id, assigned_from, is_active) VALUES (?, ?, CURRENT_TIMESTAMP, 1)", (driver_id, bus_id))
         if "route_id" in data:
             route_id = require_id(data, "route_id")
-            get_row(connection, "routes", route_id, "Route")
+            route = get_row(connection, "routes", route_id, "Route")
+            if not bus["is_active"] or not route["is_active"]:
+                raise DomainValidationError(
+                    "Only active buses and routes can be assigned.",
+                    "INACTIVE_ASSIGNMENT",
+                    409,
+                )
             connection.execute("UPDATE bus_route_assignments SET is_active = 0, assigned_until = CURRENT_TIMESTAMP WHERE bus_id = ? AND is_active = 1", (bus_id,))
             connection.execute("INSERT INTO bus_route_assignments (bus_id, route_id, assigned_from, is_active) VALUES (?, ?, CURRENT_TIMESTAMP, 1)", (bus_id, route_id))
         if fields:
@@ -410,6 +422,55 @@ def patch_bus(bus_id):
             connection.execute(f"UPDATE buses SET {', '.join(fields)} WHERE id = ?", values)
         connection.commit()
         return row_response(dict(connection.execute("SELECT * FROM buses WHERE id = ?", (bus_id,)).fetchone()))
+    except Exception as error:
+        connection.rollback()
+        return error_response(error)
+    finally:
+        connection.close()
+
+
+@core_bp.delete("/buses/<int:bus_id>")
+@role_required("ADMIN")
+def delete_bus(bus_id):
+    connection = get_connection()
+    try:
+        get_row(connection, "buses", bus_id, "Bus")
+        active_trip = connection.execute(
+            "SELECT 1 FROM trips WHERE bus_id = ? AND status = 'IN_PROGRESS' LIMIT 1",
+            (bus_id,),
+        ).fetchone()
+        if active_trip:
+            raise DomainValidationError(
+                "A bus with an active trip cannot be deactivated.",
+                "ACTIVE_TRIP",
+                409,
+            )
+
+        connection.execute(
+            """
+            UPDATE driver_bus_assignments
+            SET is_active = 0, assigned_until = CURRENT_TIMESTAMP
+            WHERE bus_id = ? AND is_active = 1
+            """,
+            (bus_id,),
+        )
+        connection.execute(
+            """
+            UPDATE bus_route_assignments
+            SET is_active = 0, assigned_until = CURRENT_TIMESTAMP
+            WHERE bus_id = ? AND is_active = 1
+            """,
+            (bus_id,),
+        )
+        connection.execute(
+            "UPDATE buses SET is_active = 0, status = 'INACTIVE' WHERE id = ?",
+            (bus_id,),
+        )
+        connection.commit()
+        return jsonify({
+            "success": True,
+            "message": "Bus deactivated; trip and attendance history was preserved.",
+        })
     except Exception as error:
         connection.rollback()
         return error_response(error)
@@ -497,6 +558,47 @@ def patch_route(route_id):
         connection.close()
 
 
+@core_bp.delete("/routes/<int:route_id>")
+@role_required("ADMIN")
+def delete_route(route_id):
+    connection = get_connection()
+    try:
+        get_row(connection, "routes", route_id, "Route")
+        active_trip = connection.execute(
+            "SELECT 1 FROM trips WHERE route_id = ? AND status = 'IN_PROGRESS' LIMIT 1",
+            (route_id,),
+        ).fetchone()
+        if active_trip:
+            raise DomainValidationError(
+                "A route with an active trip cannot be deactivated.",
+                "ACTIVE_TRIP",
+                409,
+            )
+
+        connection.execute(
+            """
+            UPDATE bus_route_assignments
+            SET is_active = 0, assigned_until = CURRENT_TIMESTAMP
+            WHERE route_id = ? AND is_active = 1
+            """,
+            (route_id,),
+        )
+        connection.execute(
+            "UPDATE routes SET is_active = 0 WHERE id = ?",
+            (route_id,),
+        )
+        connection.commit()
+        return jsonify({
+            "success": True,
+            "message": "Route deactivated; saved stops and trip history were preserved.",
+        })
+    except Exception as error:
+        connection.rollback()
+        return error_response(error)
+    finally:
+        connection.close()
+
+
 @core_bp.get("/routes/<int:route_id>/stops")
 @token_required
 def get_stops(route_id):
@@ -549,7 +651,6 @@ def post_stop(route_id):
 
 
 @core_bp.patch("/stops/<int:stop_id>")
-@core_bp.put("/stops/<int:stop_id>")
 @role_required("ADMIN")
 def patch_stop(stop_id):
     data = request.get_json(silent=True) or {}

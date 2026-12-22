@@ -26,11 +26,46 @@ async function adminRequest(path, token, options = {}) {
 
   if (!response.ok) {
     throw new Error(
-      data.message || `Request failed (${response.status})`
+      data.message ||
+        data.error ||
+        `Request failed (${response.status})`
     );
   }
 
   return data;
+}
+
+function formatDateInput(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function getWeekStartDate(date = new Date()) {
+  const monday = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate()
+  );
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  return formatDateInput(monday);
+}
+
+function getWeekEndDate(startDateValue) {
+  const endDate = new Date(`${startDateValue}T00:00:00`);
+  if (Number.isNaN(endDate.getTime())) return "";
+  endDate.setDate(endDate.getDate() + 6);
+  return formatDateInput(endDate);
+}
+
+function csvCell(value) {
+  const text = value == null ? "" : String(value);
+  const safeText = /^[\s]*[=+\-@]/.test(text)
+    ? `'${text}`
+    : text;
+
+  return `"${safeText.replace(/"/g, '""')}"`;
 }
 
 function readSavedUser() {
@@ -269,6 +304,11 @@ export default function AdminWorkspace({
       "0"
     )}`;
   });
+  const [reportWeekStart, setReportWeekStart] = useState(
+    () => getWeekStartDate()
+  );
+  const [reportBusId, setReportBusId] = useState("all");
+  const [reportExportLoading, setReportExportLoading] = useState(false);
 
   const [settings, setSettings] = useState(() => {
     try {
@@ -284,8 +324,14 @@ export default function AdminWorkspace({
   const [busFormOpen, setBusFormOpen] = useState(false);
   const [driverFormOpen, setDriverFormOpen] = useState(false);
   const [parentFormOpen, setParentFormOpen] = useState(false);
+  const [showDriverPassword, setShowDriverPassword] = useState(false);
+  const [showParentPassword, setShowParentPassword] = useState(false);
   const [announcementFormOpen, setAnnouncementFormOpen] =
     useState(false);
+  const [editingBus, setEditingBus] = useState(null);
+  const [editingDriver, setEditingDriver] = useState(null);
+  const [editingParent, setEditingParent] = useState(null);
+  const [editingAnnouncement, setEditingAnnouncement] = useState(null);
 
   const [selectedBusId, setSelectedBusId] = useState("");
   const [selectedAttendanceBus, setSelectedAttendanceBus] =
@@ -312,7 +358,7 @@ export default function AdminWorkspace({
         switch (selectedMenu) {
           case "buses": {
             const [busData, driverData, routeData] = await Promise.all([
-              adminRequest("/api/admin/buses", token),
+              adminRequest("/api/admin/buses?include_inactive=1", token),
               adminRequest("/api/admin/drivers", token),
               adminRequest("/api/admin/routes", token),
             ]);
@@ -390,7 +436,7 @@ export default function AdminWorkspace({
                 )}`,
                 token
               ),
-              adminRequest("/api/admin/buses", token),
+              adminRequest("/api/admin/buses?include_inactive=1", token),
             ]);
 
             if (!cancelled) {
@@ -416,7 +462,7 @@ export default function AdminWorkspace({
 
           case "announcements": {
             const data = await adminRequest(
-              "/api/admin/announcements",
+              "/api/admin/announcements?include_inactive=1",
               token
             );
 
@@ -748,7 +794,8 @@ export default function AdminWorkspace({
     event,
     endpoint,
     onSuccess,
-    transform
+    transform,
+    method = "POST"
   ) => {
     event.preventDefault();
 
@@ -765,7 +812,7 @@ export default function AdminWorkspace({
 
     try {
       const data = await adminRequest(endpoint, token, {
-        method: "POST",
+        method,
         body: JSON.stringify(payload),
       });
 
@@ -781,6 +828,51 @@ export default function AdminWorkspace({
         requestError.message ||
           "Unable to save this record."
       );
+    }
+  };
+
+  const deleteRecord = async (endpoint, label, onSuccess) => {
+    if (!window.confirm(
+      `${label}\n\nThis will deactivate or remove the record while preserving linked history. Continue?`
+    )) {
+      return;
+    }
+
+    setError("");
+    setNotice("");
+
+    try {
+      const data = await adminRequest(endpoint, token, {
+        method: "DELETE",
+      });
+      setNotice(data.message || "Record updated successfully.");
+      onSuccess?.();
+      setReloadVersion((value) => value + 1);
+    } catch (requestError) {
+      setError(requestError.message || "Unable to update this record.");
+    }
+  };
+
+  const setRecordActive = async (
+    endpoint,
+    isActive,
+    method = "PUT",
+    extra = {}
+  ) => {
+    setError("");
+    setNotice("");
+    try {
+      const data = await adminRequest(endpoint, token, {
+        method,
+        body: JSON.stringify({
+          is_active: isActive ? 1 : 0,
+          ...extra,
+        }),
+      });
+      setNotice(data.message || (isActive ? "Account restored." : "Account deactivated."));
+      setReloadVersion((value) => value + 1);
+    } catch (requestError) {
+      setError(requestError.message || "Unable to update account status.");
     }
   };
 
@@ -847,6 +939,194 @@ export default function AdminWorkspace({
       setReloadVersion((value) => value + 1);
     } catch (requestError) {
       setError(requestError.message || "Unable to assign this route.");
+    }
+  };
+
+  const exportWeeklyAttendance = async () => {
+    setError("");
+    setNotice("");
+    setReportExportLoading(true);
+
+    try {
+      const startDate = new Date(`${reportWeekStart}T00:00:00`);
+      if (Number.isNaN(startDate.getTime())) {
+        throw new Error("Choose a valid week to export.");
+      }
+
+      const endDate = new Date(startDate);
+      endDate.setDate(endDate.getDate() + 6);
+      const endDateValue = formatDateInput(endDate);
+      const selectedBus = reportBusId === "all"
+        ? null
+        : buses.find((bus) => String(bus.id) === reportBusId);
+
+      if (reportBusId !== "all" && !selectedBus) {
+        throw new Error("The selected bus is no longer available.");
+      }
+
+      const result = await adminRequest(
+        `/api/admin/attendance?start_date=${encodeURIComponent(
+          reportWeekStart
+        )}&end_date=${encodeURIComponent(endDateValue)}`,
+        token
+      );
+
+      if (!Array.isArray(result.attendance)) {
+        throw new Error("The attendance report response was invalid.");
+      }
+      if (
+        result.start_date !== reportWeekStart ||
+        result.end_date !== endDateValue
+      ) {
+        throw new Error(
+          "The attendance API does not support weekly reports yet. Restart or update the backend, then try again."
+        );
+      }
+
+      const selectedBusLabels = new Set(
+        [
+          selectedBus?.bus_number,
+          selectedBus?.registration_number,
+        ]
+          .filter(Boolean)
+          .map((label) => String(label).trim().toLowerCase())
+      );
+      const records = result.attendance
+        .filter((record) => {
+          if (!selectedBus) return true;
+          if (record.bus_id != null) {
+            return String(record.bus_id) === String(selectedBus.id);
+          }
+          return selectedBusLabels.has(
+            String(
+              record.bus_number ||
+                record.registration_number ||
+                ""
+            )
+              .trim()
+              .toLowerCase()
+          );
+        })
+        .sort((first, second) => {
+          const firstDate = String(
+            first.attendance_date || first.recognized_at || ""
+          ).slice(0, 10);
+          const secondDate = String(
+            second.attendance_date || second.recognized_at || ""
+          ).slice(0, 10);
+
+          return (
+            firstDate.localeCompare(secondDate) ||
+            String(first.bus_number || "").localeCompare(
+              String(second.bus_number || ""),
+              undefined,
+              { numeric: true, sensitivity: "base" }
+            ) ||
+            String(first.student_name || "").localeCompare(
+              String(second.student_name || ""),
+              undefined,
+              { sensitivity: "base" }
+            ) ||
+            String(first.attendance_type || "").localeCompare(
+              String(second.attendance_type || "")
+            )
+          );
+        });
+
+      const headers = [
+        "Attendance Date",
+        "Day",
+        "Bus",
+        "Registration",
+        "Route",
+        "Driver",
+        "Student ID",
+        "Student Name",
+        "Class",
+        "Attendance Type",
+        "Status",
+        "Recorded Time",
+        "Pickup Stop",
+        "Drop Stop",
+        "Method",
+        "Confidence (%)",
+      ];
+      const rows = records.map((record) => {
+        const attendanceDate = String(
+          record.attendance_date ||
+            record.recognized_at ||
+            record.recorded_at ||
+            ""
+        ).slice(0, 10);
+        const parsedDate = new Date(`${attendanceDate}T00:00:00`);
+
+        return [
+          attendanceDate,
+          Number.isNaN(parsedDate.getTime())
+            ? ""
+            : parsedDate.toLocaleDateString(undefined, {
+                weekday: "long",
+              }),
+          record.bus_number || "Unassigned bus",
+          record.registration_number,
+          record.route_name,
+          record.driver_name,
+          record.student_code || record.student_id,
+          record.student_name,
+          record.class_name,
+          record.attendance_type,
+          record.status,
+          record.recognized_at || record.recorded_at,
+          record.pickup_stop_name,
+          record.drop_stop_name,
+          record.method,
+          record.confidence == null
+            ? ""
+            : Math.round(Number(record.confidence) * 100),
+        ];
+      });
+
+      const csv = `\uFEFF${[
+        headers,
+        ...rows,
+      ]
+        .map((row) => row.map(csvCell).join(","))
+        .join("\r\n")}`;
+      const file = new Blob([csv], {
+        type: "text/csv;charset=utf-8",
+      });
+      const objectUrl = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      const busLabel = selectedBus
+        ? selectedBus.bus_number ||
+          selectedBus.registration_number ||
+          `bus-${selectedBus.id}`
+        : "all-buses";
+      const fileBusLabel =
+        String(busLabel)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "bus";
+
+      link.href = objectUrl;
+      link.download =
+        `attendance-${fileBusLabel}-${reportWeekStart}-to-${endDateValue}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+
+      setNotice(
+        records.length
+          ? `Exported ${records.length} attendance records for ${busLabel}.`
+          : `No records were found for ${busLabel}; an empty report was downloaded.`
+      );
+    } catch (requestError) {
+      setError(
+        requestError.message || "Unable to export weekly attendance."
+      );
+    } finally {
+      setReportExportLoading(false);
     }
   };
 
@@ -921,24 +1201,30 @@ export default function AdminWorkspace({
                     ? !busFormOpen
                     : false
                 );
+                if (selectedMenu === "buses") setEditingBus(null);
 
                 setDriverFormOpen(
                   selectedMenu === "drivers"
                     ? !driverFormOpen
                     : false
                 );
+                if (selectedMenu === "drivers") setEditingDriver(null);
 
                 setParentFormOpen(
                   selectedMenu === "parents"
                     ? !parentFormOpen
                     : false
                 );
+                if (selectedMenu === "parents") setEditingParent(null);
 
                 setAnnouncementFormOpen(
                   selectedMenu === "announcements"
                     ? !announcementFormOpen
                     : false
                 );
+                if (selectedMenu === "announcements") {
+                  setEditingAnnouncement(null);
+                }
 
                 setError("");
                 setNotice("");
@@ -992,19 +1278,64 @@ export default function AdminWorkspace({
       {selectedMenu === "buses" && (
         <>
           {busFormOpen && (
+            <>
+            {editingBus && (
+              <button
+                type="button"
+                className="crud-edit-backdrop"
+                aria-hidden="true"
+                tabIndex={-1}
+                onClick={() => {
+                  setBusFormOpen(false);
+                  setEditingBus(null);
+                }}
+              />
+            )}
             <form
-              className="adm-card adm-form-card"
+              className={`adm-card adm-form-card${editingBus ? " crud-edit-dialog" : ""}`}
+              role={editingBus ? "dialog" : undefined}
+              aria-modal={editingBus ? "true" : undefined}
+              aria-labelledby={editingBus ? "bus-edit-title" : undefined}
               onSubmit={(event) =>
                 submitWithForm(
                   event,
-                  "/api/buses",
-                  () => setBusFormOpen(false)
+                  editingBus ? `/api/buses/${editingBus.id}` : "/api/buses",
+                  () => {
+                    setBusFormOpen(false);
+                    setEditingBus(null);
+                  },
+                  (values) => ({
+                    ...values,
+                    bus_number: values.bus_number.trim(),
+                    registration_number:
+                      values.registration_number.trim() || null,
+                    capacity: values.capacity
+                      ? Number(values.capacity)
+                      : null,
+                  }),
+                  editingBus ? "PATCH" : "POST"
                 )
               }
+              key={editingBus?.id || "new-bus"}
             >
+              {editingBus && (
+                <button
+                  type="button"
+                  className="crud-edit-close"
+                  aria-label="Close bus editor"
+                  onClick={() => {
+                    setBusFormOpen(false);
+                    setEditingBus(null);
+                  }}
+                >
+                  ×
+                </button>
+              )}
               <div className="adm-card-heading">
                 <div>
-                  <h3>Add bus</h3>
+                  <h3 id={editingBus ? "bus-edit-title" : undefined}>
+                    {editingBus ? "Edit bus" : "Add bus"}
+                  </h3>
                   <p>
                     Register a vehicle in the transport network.
                   </p>
@@ -1018,6 +1349,8 @@ export default function AdminWorkspace({
                     name="bus_number"
                     required
                     placeholder="BUS002"
+                    defaultValue={editingBus?.bus_number || ""}
+                    autoFocus={Boolean(editingBus)}
                   />
                 </label>
 
@@ -1026,6 +1359,7 @@ export default function AdminWorkspace({
                   <input
                     name="registration_number"
                     placeholder="KA-32-AB-1234"
+                    defaultValue={editingBus?.registration_number || ""}
                   />
                 </label>
 
@@ -1036,12 +1370,13 @@ export default function AdminWorkspace({
                     type="number"
                     min="1"
                     placeholder="40"
+                    defaultValue={editingBus?.capacity ?? ""}
                   />
                 </label>
 
                 <label>
                   Status
-                  <select name="status" defaultValue="ACTIVE">
+                  <select name="status" defaultValue={editingBus?.status || "ACTIVE"}>
                     <option value="ACTIVE">Active</option>
                     <option value="MAINTENANCE">
                       Maintenance
@@ -1056,26 +1391,32 @@ export default function AdminWorkspace({
                   className="adm-button adm-button-primary"
                   type="submit"
                 >
-                  Save bus
+                  {editingBus ? "Save changes" : "Save bus"}
                 </button>
 
                 <button
                   className="adm-button adm-button-secondary"
                   type="button"
-                  onClick={() => setBusFormOpen(false)}
+                  onClick={() => {
+                    setBusFormOpen(false);
+                    setEditingBus(null);
+                  }}
                 >
                   Cancel
                 </button>
               </div>
             </form>
+            </>
           )}
 
           <div className="adm-metric-row">
             <div className="adm-metric-card">
               <span>Registered buses</span>
-              <strong>{buses.length}</strong>
+              <strong>
+                {buses.filter((bus) => Number(bus.is_active) !== 0).length}
+              </strong>
               <small>
-                Active vehicle records returned by the server
+                Active vehicles; inactive records can be restored
               </small>
             </div>
 
@@ -1091,7 +1432,12 @@ export default function AdminWorkspace({
 
             <div className="adm-metric-card">
               <span>Available drivers</span>
-              <strong>{drivers.length}</strong>
+              <strong>
+                {drivers.filter((driver) =>
+                  Number(driver.is_active) !== 0 &&
+                  Number(driver.account_active) !== 0
+                ).length}
+              </strong>
               <small>
                 Driver profiles available for assignment
               </small>
@@ -1118,151 +1464,175 @@ export default function AdminWorkspace({
               />
             </div>
 
-            <Table
-              headers={[
-                "BUS",
-                "REGISTRATION",
-                "CAPACITY",
-                "DRIVER",
-                "ROUTE",
-                "STATUS",
-                "ASSIGN DRIVER",
-                "ASSIGN ROUTE",
-              ]}
-              isEmpty={!matchingBuses.length && !loading}
-              emptyTitle="No bus records found"
-              emptyDetail="Create the first bus record using Add Bus."
-            >
-              {matchingBuses.map((bus) => (
-                <tr key={bus.id}>
-                  <td>
-                    <strong>
+            {!matchingBuses.length && !loading ? (
+              <EmptyState
+                title="No bus records found"
+                detail="Create the first bus record using Add Bus."
+              />
+            ) : (
+              <div
+                className="adm-attendance-bus-grid admin-record-grid"
+                role="list"
+                aria-label="Bus records"
+              >
+                {matchingBuses.map((bus) => (
+                  <article
+                    className="adm-attendance-bus-card admin-record-card"
+                    key={bus.id}
+                    role="listitem"
+                  >
+                    <div className="adm-attendance-bus-card-top">
+                      <span>🚌 BUS</span>
+                      <StatusChip
+                        variant={
+                          String(bus.status).toLowerCase() === "active"
+                            ? "success"
+                            : "neutral"
+                        }
+                      >
+                        {bus.status || "UNKNOWN"}
+                      </StatusChip>
+                    </div>
+                    <strong className="admin-record-card-title">
                       {bus.bus_number || `BUS ${bus.id}`}
                     </strong>
-                    <small className="adm-subcell">
-                      ID {bus.id}
-                    </small>
-                  </td>
+                    <span className="adm-attendance-bus-route">
+                      Registration {bus.registration_number || "not entered"} · ID {bus.id}
+                    </span>
+                    <div className="admin-record-card-details">
+                      <p className="admin-record-card-detail">
+                        <strong>Capacity:</strong> {bus.capacity ?? "Not entered"}
+                      </p>
+                      <p className="admin-record-card-detail">
+                        <strong>Driver:</strong>{" "}
+                        {bus.driver_id && bus.driver_name
+                          ? bus.driver_name
+                          : "Not assigned"}
+                      </p>
+                      <p className="admin-record-card-detail">
+                        <strong>Route:</strong>{" "}
+                        {bus.route_id && bus.route_name
+                          ? bus.route_name
+                          : "Not assigned"}
+                      </p>
+                    </div>
 
-                  <td>
-                    {bus.registration_number || "Not entered"}
-                  </td>
-
-                  <td>{bus.capacity ?? "—"}</td>
-
-                  <td>
-                    {bus.driver_id && bus.driver_name ? (
-                      <>
-                        <strong>{bus.driver_name}</strong>
-                        <small className="adm-subcell">
-                          <StatusChip variant="success">ASSIGNED</StatusChip>
-                        </small>
-                      </>
-                    ) : (
-                      <>
-                        <strong>Not assigned</strong>
-                        <small className="adm-subcell">
-                          <StatusChip variant="neutral">PENDING</StatusChip>
-                        </small>
-                      </>
-                    )}
-                  </td>
-                  <td>
-                    {bus.route_id && bus.route_name ? (
-                      <>
-                        <strong>{bus.route_name}</strong>
-                        <small className="adm-subcell">
-                          <StatusChip variant="success">ASSIGNED</StatusChip>
-                        </small>
-                      </>
-                    ) : (
-                      <>
-                        <strong>Not assigned</strong>
-                        <small className="adm-subcell">
-                          <StatusChip variant="neutral">PENDING</StatusChip>
-                        </small>
-                      </>
-                    )}
-                  </td>
-
-                  <td>
-                    <StatusChip
-                      variant={
-                        String(bus.status).toLowerCase() ===
-                        "active"
-                          ? "success"
-                          : "neutral"
-                      }
-                    >
-                      {bus.status || "UNKNOWN"}
-                    </StatusChip>
-                  </td>
-
-                  <td>
-                    <form
-                      className="adm-inline-assign"
-                      onSubmit={(event) =>
-                        assignDriver(event, bus.id)
-                      }
-                    >
-                      <select
-                        aria-label={`Choose driver for ${bus.bus_number}`}
-                        key={`driver-${bus.id}-${bus.driver_id || "none"}-${reloadVersion}`}
-                        name="driver_id"
-                        defaultValue={bus.driver_id || ""}
+                    <div className="admin-record-assignment-grid">
+                      <form
+                        className="admin-record-assignment"
+                        onSubmit={(event) => assignDriver(event, bus.id)}
                       >
-                        <option value="">Choose driver</option>
-
-                        {drivers.map((driver) => (
-                          <option
-                            key={driver.id}
-                            value={driver.id}
+                        <label>
+                          Assign driver
+                          <select
+                            aria-label={`Choose driver for ${bus.bus_number}`}
+                            key={`driver-${bus.id}-${bus.driver_id || "none"}-${reloadVersion}`}
+                            name="driver_id"
+                            defaultValue={bus.driver_id || ""}
+                            disabled={Number(bus.is_active) === 0}
                           >
-                            {driver.name} · ID {driver.id}
-                          </option>
-                        ))}
-                      </select>
+                            <option value="">Choose driver</option>
+                            {drivers.map((driver) =>
+                              Number(driver.is_active) === 0 ||
+                              Number(driver.account_active) === 0
+                                ? null
+                                : (
+                                  <option key={driver.id} value={driver.id}>
+                                    {driver.name} · ID {driver.id}
+                                  </option>
+                                )
+                            )}
+                          </select>
+                        </label>
+                        <button
+                          type="submit"
+                          className="adm-button adm-button-small"
+                          disabled={Number(bus.is_active) === 0}
+                        >
+                          Assign
+                        </button>
+                      </form>
 
-                      <button
-                        type="submit"
-                        className="adm-button adm-button-small"
+                      <form
+                        className="admin-record-assignment"
+                        onSubmit={(event) => assignRoute(event, bus.id)}
                       >
-                        Assign
-                      </button>
-                    </form>
-                  </td>
+                        <label>
+                          Assign route
+                          <select
+                            aria-label={`Choose route for ${bus.bus_number}`}
+                            key={`route-${bus.id}-${bus.route_id || "none"}-${reloadVersion}`}
+                            name="route_id"
+                            defaultValue={bus.route_id || ""}
+                            disabled={
+                              routes.length === 0 ||
+                              Number(bus.is_active) === 0
+                            }
+                          >
+                            <option value="">Choose route</option>
+                            {routes.map((route) => (
+                              <option key={route.id} value={route.id}>
+                                {route.route_name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          type="submit"
+                          className="adm-button adm-button-small"
+                          disabled={
+                            routes.length === 0 ||
+                            Number(bus.is_active) === 0
+                          }
+                        >
+                          Assign
+                        </button>
+                      </form>
+                    </div>
 
-                  <td>
-                    <form
-                      className="adm-inline-assign"
-                      onSubmit={(event) => assignRoute(event, bus.id)}
-                    >
-                      <select
-                        aria-label={`Choose route for ${bus.bus_number}`}
-                        key={`route-${bus.id}-${bus.route_id || "none"}-${reloadVersion}`}
-                        name="route_id"
-                        defaultValue={bus.route_id || ""}
-                        disabled={routes.length === 0}
-                      >
-                        <option value="">Choose route</option>
-                        {routes.map((route) => (
-                          <option key={route.id} value={route.id}>
-                            {route.route_name}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="submit"
-                        className="adm-button adm-button-small"
-                        disabled={routes.length === 0}
-                      >
-                        Assign
-                      </button>
-                    </form>
-                  </td>
-                </tr>
-              ))}
-            </Table>
+                    <div className="admin-record-card-actions">
+                      {Number(bus.is_active) === 0 ? (
+                        <button
+                          type="button"
+                          className="adm-button adm-button-small"
+                          onClick={() => setRecordActive(
+                            `/api/buses/${bus.id}`,
+                            true,
+                            "PATCH",
+                            { status: "ACTIVE" }
+                          )}
+                        >
+                          Restore
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="adm-button adm-button-small"
+                            onClick={() => {
+                              setEditingBus(bus);
+                              setBusFormOpen(true);
+                            }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="adm-button adm-button-small"
+                            onClick={() => deleteRecord(
+                              `/api/buses/${bus.id}`,
+                              `Deactivate bus ${bus.bus_number}?`,
+                            )}
+                          >
+                            Deactivate
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
           </div>
         </>
       )}
@@ -1272,19 +1642,58 @@ export default function AdminWorkspace({
       {selectedMenu === "drivers" && (
         <>
           {driverFormOpen && (
+            <>
+            {editingDriver && (
+              <button
+                type="button"
+                className="crud-edit-backdrop"
+                aria-hidden="true"
+                tabIndex={-1}
+                onClick={() => {
+                  setDriverFormOpen(false);
+                  setEditingDriver(null);
+                }}
+              />
+            )}
             <form
-              className="adm-card adm-form-card"
+              className={`adm-card adm-form-card${editingDriver ? " crud-edit-dialog" : ""}`}
+              role={editingDriver ? "dialog" : undefined}
+              aria-modal={editingDriver ? "true" : undefined}
+              aria-labelledby={editingDriver ? "driver-edit-title" : undefined}
               onSubmit={(event) =>
                 submitWithForm(
                   event,
-                  "/api/drivers",
-                  () => setDriverFormOpen(false)
+                  editingDriver
+                    ? `/api/admin/drivers/${editingDriver.id}`
+                    : "/api/drivers",
+                  () => {
+                    setDriverFormOpen(false);
+                    setEditingDriver(null);
+                  },
+                  undefined,
+                  editingDriver ? "PUT" : "POST"
                 )
               }
+              key={editingDriver?.id || "new-driver"}
             >
+              {editingDriver && (
+                <button
+                  type="button"
+                  className="crud-edit-close"
+                  aria-label="Close driver editor"
+                  onClick={() => {
+                    setDriverFormOpen(false);
+                    setEditingDriver(null);
+                  }}
+                >
+                  ×
+                </button>
+              )}
               <div className="adm-card-heading">
                 <div>
-                  <h3>Create driver account</h3>
+                  <h3 id={editingDriver ? "driver-edit-title" : undefined}>
+                    {editingDriver ? "Edit driver account" : "Create driver account"}
+                  </h3>
                   <p>
                     Driver username and password are used to sign
                     in to the Driver interface.
@@ -1299,6 +1708,8 @@ export default function AdminWorkspace({
                     name="name"
                     required
                     placeholder="Enter driver name"
+                    defaultValue={editingDriver?.name || ""}
+                    autoFocus={Boolean(editingDriver)}
                   />
                 </label>
 
@@ -1308,23 +1719,35 @@ export default function AdminWorkspace({
                     name="username"
                     required
                     placeholder="driver001"
+                    defaultValue={editingDriver?.username || ""}
                   />
                 </label>
 
                 <label>
                   Password
-                  <input
-                    name="password"
-                    type="password"
-                    required
-                    minLength="8"
-                    placeholder="Create a strong password"
-                  />
+                  <div className="adm-password-field">
+                    <input
+                      name="password"
+                      type={showDriverPassword ? "text" : "password"}
+                      required={!editingDriver}
+                      minLength={8}
+                      placeholder={editingDriver ? "Leave blank to keep current password" : "Create a strong password"}
+                    />
+                    <button
+                      className="password-toggle"
+                      type="button"
+                      aria-label={showDriverPassword ? "Hide password" : "Show password"}
+                      aria-pressed={showDriverPassword}
+                      onClick={() => setShowDriverPassword((visible) => !visible)}
+                    >
+                      {showDriverPassword ? "Hide" : "Show"}
+                    </button>
+                  </div>
                 </label>
 
                 <label>
                   Phone
-                  <input name="phone" placeholder="Optional" />
+                  <input name="phone" placeholder="Optional" defaultValue={editingDriver?.phone || ""} />
                 </label>
 
                 <label>
@@ -1332,6 +1755,7 @@ export default function AdminWorkspace({
                   <input
                     name="license_number"
                     placeholder="Optional"
+                    defaultValue={editingDriver?.license_number || ""}
                   />
                 </label>
               </div>
@@ -1341,18 +1765,22 @@ export default function AdminWorkspace({
                   className="adm-button adm-button-primary"
                   type="submit"
                 >
-                  Create driver
+                  {editingDriver ? "Save changes" : "Create driver"}
                 </button>
 
                 <button
                   className="adm-button adm-button-secondary"
                   type="button"
-                  onClick={() => setDriverFormOpen(false)}
+                  onClick={() => {
+                    setDriverFormOpen(false);
+                    setEditingDriver(null);
+                  }}
                 >
                   Cancel
                 </button>
               </div>
             </form>
+            </>
           )}
 
           <div className="adm-card">
@@ -1382,6 +1810,7 @@ export default function AdminWorkspace({
                 "LICENSE",
                 "ASSIGNED BUS",
                 "ACCOUNT",
+                "ACTIONS",
               ]}
               isEmpty={!matchingDrivers.length && !loading}
               emptyTitle="No driver records found"
@@ -1404,15 +1833,55 @@ export default function AdminWorkspace({
                   <td>
                     <StatusChip
                       variant={
-                        Number(driver.account_active) === 0
+                        Number(driver.account_active) === 0 ||
+                        Number(driver.is_active) === 0
                           ? "danger"
                           : "success"
                       }
                     >
-                      {Number(driver.account_active) === 0
+                      {Number(driver.account_active) === 0 ||
+                      Number(driver.is_active) === 0
                         ? "INACTIVE"
                         : "ACTIVE"}
                     </StatusChip>
+                  </td>
+                  <td>
+                    <div className="adm-inline-assign">
+                      <button
+                        type="button"
+                        className="adm-button adm-button-small"
+                        onClick={() => {
+                          setEditingDriver(driver);
+                          setDriverFormOpen(true);
+                        }}
+                      >
+                        Edit
+                      </button>
+                      {Number(driver.account_active) === 0 ||
+                      Number(driver.is_active) === 0 ? (
+                        <button
+                          type="button"
+                          className="adm-button adm-button-small"
+                          onClick={() => setRecordActive(
+                            `/api/admin/drivers/${driver.id}`,
+                            true
+                          )}
+                        >
+                          Restore
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="adm-button adm-button-small"
+                          onClick={() => deleteRecord(
+                            `/api/admin/drivers/${driver.id}`,
+                            `Deactivate driver ${driver.name}?`,
+                          )}
+                        >
+                          Deactivate
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -1426,19 +1895,58 @@ export default function AdminWorkspace({
       {selectedMenu === "parents" && (
         <>
           {parentFormOpen && (
+            <>
+            {editingParent && (
+              <button
+                type="button"
+                className="crud-edit-backdrop"
+                aria-hidden="true"
+                tabIndex={-1}
+                onClick={() => {
+                  setParentFormOpen(false);
+                  setEditingParent(null);
+                }}
+              />
+            )}
             <form
-              className="adm-card adm-form-card"
+              className={`adm-card adm-form-card${editingParent ? " crud-edit-dialog" : ""}`}
+              role={editingParent ? "dialog" : undefined}
+              aria-modal={editingParent ? "true" : undefined}
+              aria-labelledby={editingParent ? "parent-edit-title" : undefined}
               onSubmit={(event) =>
                 submitWithForm(
                   event,
-                  "/api/parents",
-                  () => setParentFormOpen(false)
+                  editingParent
+                    ? `/api/admin/parents/${editingParent.id}`
+                    : "/api/parents",
+                  () => {
+                    setParentFormOpen(false);
+                    setEditingParent(null);
+                  },
+                  undefined,
+                  editingParent ? "PUT" : "POST"
                 )
               }
+              key={editingParent?.id || "new-parent"}
             >
+              {editingParent && (
+                <button
+                  type="button"
+                  className="crud-edit-close"
+                  aria-label="Close parent editor"
+                  onClick={() => {
+                    setParentFormOpen(false);
+                    setEditingParent(null);
+                  }}
+                >
+                  ×
+                </button>
+              )}
               <div className="adm-card-heading">
                 <div>
-                  <h3>Create parent account</h3>
+                  <h3 id={editingParent ? "parent-edit-title" : undefined}>
+                    {editingParent ? "Edit parent account" : "Create parent account"}
+                  </h3>
                   <p>
                     For a student-linked family account, use
                     Students → Add Student and enter the family
@@ -1454,6 +1962,26 @@ export default function AdminWorkspace({
                     name="name"
                     required
                     placeholder="Parent or family name"
+                    defaultValue={editingParent?.name || ""}
+                    autoFocus={Boolean(editingParent)}
+                  />
+                </label>
+
+                <label>
+                  Father name
+                  <input
+                    name="father_name"
+                    placeholder="Optional"
+                    defaultValue={editingParent?.father_name || ""}
+                  />
+                </label>
+
+                <label>
+                  Mother name
+                  <input
+                    name="mother_name"
+                    placeholder="Optional"
+                    defaultValue={editingParent?.mother_name || ""}
                   />
                 </label>
 
@@ -1463,23 +1991,35 @@ export default function AdminWorkspace({
                     name="username"
                     required
                     placeholder="parent00003"
+                    defaultValue={editingParent?.username || ""}
                   />
                 </label>
 
                 <label>
                   Password
-                  <input
-                    name="password"
-                    type="password"
-                    minLength="8"
-                    required
-                    placeholder="Create a strong password"
-                  />
+                  <div className="adm-password-field">
+                    <input
+                      name="password"
+                      type={showParentPassword ? "text" : "password"}
+                      minLength={8}
+                      required={!editingParent}
+                      placeholder={editingParent ? "Leave blank to keep current password" : "Create a strong password"}
+                    />
+                    <button
+                      className="password-toggle"
+                      type="button"
+                      aria-label={showParentPassword ? "Hide password" : "Show password"}
+                      aria-pressed={showParentPassword}
+                      onClick={() => setShowParentPassword((visible) => !visible)}
+                    >
+                      {showParentPassword ? "Hide" : "Show"}
+                    </button>
+                  </div>
                 </label>
 
                 <label>
                   Phone
-                  <input name="phone" placeholder="Optional" />
+                  <input name="phone" placeholder="Optional" defaultValue={editingParent?.phone || ""} />
                 </label>
 
                 <label>
@@ -1488,6 +2028,7 @@ export default function AdminWorkspace({
                     name="email"
                     type="email"
                     placeholder="Optional"
+                    defaultValue={editingParent?.email || ""}
                   />
                 </label>
               </div>
@@ -1497,18 +2038,22 @@ export default function AdminWorkspace({
                   className="adm-button adm-button-primary"
                   type="submit"
                 >
-                  Create parent
+                  {editingParent ? "Save changes" : "Create parent"}
                 </button>
 
                 <button
                   className="adm-button adm-button-secondary"
                   type="button"
-                  onClick={() => setParentFormOpen(false)}
+                  onClick={() => {
+                    setParentFormOpen(false);
+                    setEditingParent(null);
+                  }}
                 >
                   Cancel
                 </button>
               </div>
             </form>
+            </>
           )}
 
           <div className="adm-metric-row">
@@ -1567,59 +2112,96 @@ export default function AdminWorkspace({
               />
             </div>
 
-            <Table
-              headers={[
-                "FAMILY",
-                "USERNAME",
-                "PHONE",
-                "EMAIL",
-                "CHILDREN",
-                "ACCOUNT",
-              ]}
-              isEmpty={!matchingParents.length && !loading}
-              emptyTitle="No parent records found"
-              emptyDetail="Parent accounts appear here once they are created in the system."
-            >
-              {matchingParents.map((parent) => (
-                <tr key={parent.id}>
-                  <td>
-                    <strong>
-                      {parent.name ||
-                        [
-                          parent.father_name,
-                          parent.mother_name,
-                        ]
-                          .filter(Boolean)
-                          .join(" & ") ||
-                        "Family"}
-                    </strong>
+            {!matchingParents.length && !loading ? (
+              <EmptyState
+                title="No parent records found"
+                detail="Parent accounts appear here once they are created in the system."
+              />
+            ) : (
+              <div
+                className="adm-attendance-bus-grid admin-record-grid"
+                role="list"
+                aria-label="Parent accounts"
+              >
+                {matchingParents.map((parent) => {
+                  const familyName =
+                    parent.name ||
+                    [parent.father_name, parent.mother_name]
+                      .filter(Boolean)
+                      .join(" & ") ||
+                    "Family";
+                  const isInactive = Number(parent.account_active) === 0;
 
-                    <small className="adm-subcell">
-                      Parent ID {parent.id}
-                    </small>
-                  </td>
-
-                  <td>{parent.username || "—"}</td>
-                  <td>{parent.phone || "—"}</td>
-                  <td>{parent.email || "—"}</td>
-                  <td>{Number(parent.child_count || 0)}</td>
-
-                  <td>
-                    <StatusChip
-                      variant={
-                        Number(parent.account_active) === 0
-                          ? "danger"
-                          : "success"
-                      }
+                  return (
+                    <article
+                      className="adm-attendance-bus-card admin-record-card"
+                      key={parent.id}
+                      role="listitem"
                     >
-                      {Number(parent.account_active) === 0
-                        ? "INACTIVE"
-                        : "ACTIVE"}
-                    </StatusChip>
-                  </td>
-                </tr>
-              ))}
-            </Table>
+                      <div className="adm-attendance-bus-card-top">
+                        <span>👨‍👩‍👧 FAMILY</span>
+                        <StatusChip variant={isInactive ? "danger" : "success"}>
+                          {isInactive ? "INACTIVE" : "ACTIVE"}
+                        </StatusChip>
+                      </div>
+                      <strong className="admin-record-card-title">
+                        {familyName}
+                      </strong>
+                      <span className="adm-attendance-bus-route">
+                        Parent ID {parent.id} · {parent.username || "No username"}
+                      </span>
+                      <div className="admin-record-card-details">
+                        <p className="admin-record-card-detail">
+                          <strong>Phone:</strong> {parent.phone || "Not entered"}
+                        </p>
+                        <p className="admin-record-card-detail">
+                          <strong>Email:</strong> {parent.email || "Not entered"}
+                        </p>
+                        <p className="admin-record-card-detail">
+                          <strong>Linked students:</strong>{" "}
+                          {Number(parent.child_count || 0)}
+                        </p>
+                      </div>
+                      <div className="admin-record-card-actions">
+                        <button
+                          type="button"
+                          className="adm-button adm-button-small"
+                          onClick={() => {
+                            setEditingParent(parent);
+                            setParentFormOpen(true);
+                          }}
+                        >
+                          Edit
+                        </button>
+                        {isInactive ? (
+                          <button
+                            type="button"
+                            className="adm-button adm-button-small"
+                            onClick={() => setRecordActive(
+                              `/api/admin/parents/${parent.id}`,
+                              true
+                            )}
+                          >
+                            Restore
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="adm-button adm-button-small"
+                            onClick={() => deleteRecord(
+                              `/api/admin/parents/${parent.id}`,
+                              `Deactivate ${familyName}? Linked students and records will be preserved.`,
+                            )}
+                          >
+                            Deactivate
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </>
       )}
@@ -1803,6 +2385,73 @@ export default function AdminWorkspace({
               />
             </div>
           </div>
+
+          <section className="adm-weekly-export">
+            <div className="adm-weekly-export-heading">
+              <div>
+                <h4>Weekly attendance spreadsheet</h4>
+                <p>
+                  Export recorded attendance by date. Choose a bus for a
+                  separate file, or export the whole fleet together.
+                </p>
+              </div>
+              <strong>
+                {reportWeekStart} – {getWeekEndDate(reportWeekStart)}
+              </strong>
+            </div>
+
+            <div className="adm-weekly-export-controls">
+              <label>
+                Week beginning (Monday)
+                <input
+                  type="date"
+                  value={reportWeekStart}
+                  onChange={(event) => {
+                    if (!event.target.value) return;
+                    const selectedDate = new Date(
+                      `${event.target.value}T00:00:00`
+                    );
+                    if (!Number.isNaN(selectedDate.getTime())) {
+                      setReportWeekStart(getWeekStartDate(selectedDate));
+                    }
+                  }}
+                />
+              </label>
+
+              <label>
+                Bus
+                <select
+                  value={reportBusId}
+                  onChange={(event) => setReportBusId(event.target.value)}
+                >
+                  <option value="all">All buses (combined)</option>
+                  {buses.map((bus) => (
+                    <option key={bus.id} value={String(bus.id)}>
+                      {bus.bus_number ||
+                        bus.registration_number ||
+                        `Bus ${bus.id}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                className="adm-button adm-button-primary"
+                onClick={exportWeeklyAttendance}
+                disabled={reportExportLoading || loading}
+              >
+                {reportExportLoading
+                  ? "Preparing spreadsheet…"
+                  : "Download Excel-compatible CSV"}
+              </button>
+            </div>
+
+            <small>
+              Opens in Excel. The export contains recorded attendance only;
+              a missing record is not automatically treated as an absence.
+            </small>
+          </section>
 
           <div className="adm-metric-row adm-metric-row-compact">
             <div className="adm-metric-card">
@@ -2096,26 +2745,65 @@ export default function AdminWorkspace({
       {selectedMenu === "announcements" && (
         <>
           {announcementFormOpen && (
+            <>
+            {editingAnnouncement && (
+              <button
+                type="button"
+                className="crud-edit-backdrop"
+                aria-hidden="true"
+                tabIndex={-1}
+                onClick={() => {
+                  setAnnouncementFormOpen(false);
+                  setEditingAnnouncement(null);
+                }}
+              />
+            )}
             <form
-              className="adm-card adm-form-card"
+              className={`adm-card adm-form-card${editingAnnouncement ? " crud-edit-dialog" : ""}`}
+              role={editingAnnouncement ? "dialog" : undefined}
+              aria-modal={editingAnnouncement ? "true" : undefined}
+              aria-labelledby={editingAnnouncement ? "announcement-edit-title" : undefined}
               onSubmit={(event) =>
                 submitWithForm(
                   event,
-                  "/api/admin/announcements",
-                  () => setAnnouncementFormOpen(false),
+                  editingAnnouncement
+                    ? `/api/admin/announcements/${editingAnnouncement.id}`
+                    : "/api/admin/announcements",
+                  () => {
+                    setAnnouncementFormOpen(false);
+                    setEditingAnnouncement(null);
+                  },
                   (values) => ({
                     title: values.title,
                     message: values.message,
-                    event_date:
-                      values.event_date ||
-                      new Date().toISOString(),
-                  })
+                    event_date: values.event_date
+                      ? values.event_date.replace("T", " ")
+                      : editingAnnouncement?.event_date ||
+                        new Date().toISOString(),
+                  }),
+                  editingAnnouncement ? "PUT" : "POST"
                 )
               }
+              key={editingAnnouncement?.id || "new-announcement"}
             >
+              {editingAnnouncement && (
+                <button
+                  type="button"
+                  className="crud-edit-close"
+                  aria-label="Close announcement editor"
+                  onClick={() => {
+                    setAnnouncementFormOpen(false);
+                    setEditingAnnouncement(null);
+                  }}
+                >
+                  ×
+                </button>
+              )}
               <div className="adm-card-heading">
                 <div>
-                  <h3>Publish announcement</h3>
+                  <h3 id={editingAnnouncement ? "announcement-edit-title" : undefined}>
+                    {editingAnnouncement ? "Edit announcement" : "Publish announcement"}
+                  </h3>
                   <p>
                     The announcement is saved to the event log
                     and sent as a notification to linked families.
@@ -2131,6 +2819,8 @@ export default function AdminWorkspace({
                     required
                     maxLength="120"
                     placeholder="e.g. School bus timing update"
+                    defaultValue={editingAnnouncement?.title || ""}
+                    autoFocus={Boolean(editingAnnouncement)}
                   />
                 </label>
 
@@ -2142,6 +2832,7 @@ export default function AdminWorkspace({
                     rows="4"
                     maxLength="1500"
                     placeholder="Write the announcement for parents…"
+                    defaultValue={editingAnnouncement?.description || editingAnnouncement?.message || ""}
                   />
                 </label>
 
@@ -2150,6 +2841,9 @@ export default function AdminWorkspace({
                   <input
                     name="event_date"
                     type="datetime-local"
+                    defaultValue={editingAnnouncement?.event_date
+                      ? String(editingAnnouncement.event_date).replace(" ", "T").slice(0, 16)
+                      : ""}
                   />
                 </label>
               </div>
@@ -2159,20 +2853,24 @@ export default function AdminWorkspace({
                   className="adm-button adm-button-primary"
                   type="submit"
                 >
-                  Publish announcement
+                  {editingAnnouncement ? "Save changes" : "Publish announcement"}
                 </button>
 
                 <button
                   className="adm-button adm-button-secondary"
                   type="button"
                   onClick={() =>
-                    setAnnouncementFormOpen(false)
+                    {
+                      setAnnouncementFormOpen(false);
+                      setEditingAnnouncement(null);
+                    }
                   }
                 >
                   Cancel
                 </button>
               </div>
             </form>
+            </>
           )}
 
           <div className="adm-card">
@@ -2224,6 +2922,43 @@ export default function AdminWorkspace({
                           item.message ||
                           "—"}
                       </p>
+                      <div className="adm-form-actions">
+                        {Number(item.is_active) === 0 ? (
+                          <button
+                            type="button"
+                            className="adm-button adm-button-small"
+                            onClick={() => setRecordActive(
+                              `/api/admin/announcements/${item.id}`,
+                              true
+                            )}
+                          >
+                            Restore
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="adm-button adm-button-small"
+                              onClick={() => {
+                                setEditingAnnouncement(item);
+                                setAnnouncementFormOpen(true);
+                              }}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="adm-button adm-button-small"
+                              onClick={() => deleteRecord(
+                                `/api/admin/announcements/${item.id}`,
+                                `Remove announcement "${item.title}"? Notifications already delivered will remain in parent history.`,
+                              )}
+                            >
+                              Remove
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </article>
                 ))}

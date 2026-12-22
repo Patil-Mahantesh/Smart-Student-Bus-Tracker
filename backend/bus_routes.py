@@ -68,7 +68,7 @@ def assign_driver(bus_id):
 
     try:
         bus = connection.execute(
-            "SELECT id FROM buses WHERE id = ?",
+            "SELECT id, is_active FROM buses WHERE id = ?",
             (bus_id,)
         ).fetchone()
 
@@ -76,9 +76,13 @@ def assign_driver(bus_id):
             return jsonify({
                 "message": "Bus not found"
             }), 404
+        if not bus["is_active"]:
+            return jsonify({
+                "message": "An inactive bus cannot be assigned a driver."
+            }), 409
 
         driver = connection.execute(
-            "SELECT id FROM drivers WHERE id = ?",
+            "SELECT id, is_active FROM drivers WHERE id = ?",
             (driver_id,)
         ).fetchone()
 
@@ -86,6 +90,10 @@ def assign_driver(bus_id):
             return jsonify({
                 "message": "Driver not found"
             }), 404
+        if not driver["is_active"]:
+            return jsonify({
+                "message": "An inactive driver cannot be assigned to a bus."
+            }), 409
 
         connection.execute(
             """

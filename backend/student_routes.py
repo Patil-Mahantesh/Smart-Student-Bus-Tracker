@@ -618,9 +618,14 @@ def get_students():
     try:
 
         ensure_admin_password_column(connection)
+        active_filter = (
+            ""
+            if request.args.get("include_inactive") == "1"
+            else "WHERE s.is_active = 1"
+        )
 
         rows = connection.execute(
-            """
+            f"""
             SELECT
                 s.id,
                 s.student_code,
@@ -661,7 +666,7 @@ def get_students():
                 ON fe.student_id = s.id
                 AND fe.is_active = 1
 
-            WHERE s.is_active = 1
+            {active_filter}
 
             ORDER BY s.id DESC
             """
@@ -1107,5 +1112,57 @@ def delete_student(student_id):
             "error": str(error)
         }), 500
 
+    finally:
+        connection.close()
+
+
+@student_bp.patch("/<int:student_id>/restore")
+@role_required("ADMIN")
+def restore_student(student_id):
+    connection = get_connection()
+    try:
+        student = connection.execute(
+            "SELECT id, is_active FROM students WHERE id = ?",
+            (student_id,),
+        ).fetchone()
+        if not student:
+            return jsonify({
+                "success": False,
+                "message": "Student not found.",
+            }), 404
+        if student["is_active"]:
+            return jsonify({
+                "success": False,
+                "message": "Student is already active.",
+            }), 409
+
+        connection.execute(
+            """
+            UPDATE students
+            SET is_active = 1,
+                bus_id = CASE
+                    WHEN bus_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM buses
+                        WHERE buses.id = students.bus_id
+                          AND buses.is_active = 1
+                    ) THEN bus_id
+                    ELSE NULL
+                END
+            WHERE id = ?
+            """,
+            (student_id,),
+        )
+        connection.commit()
+        return jsonify({
+            "success": True,
+            "message": "Student restored. Re-register the face if recognition is needed.",
+        })
+    except Exception as error:
+        connection.rollback()
+        return jsonify({
+            "success": False,
+            "message": "Unable to restore student.",
+            "error": str(error),
+        }), 500
     finally:
         connection.close()

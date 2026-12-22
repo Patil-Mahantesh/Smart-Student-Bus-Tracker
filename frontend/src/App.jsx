@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   MapContainer,
@@ -10,6 +10,7 @@ import {
   Tooltip,
   useMap,
 } from "react-leaflet";
+import { divIcon } from "leaflet";
 
 import "leaflet/dist/leaflet.css";
 import "./App.css";
@@ -38,6 +39,57 @@ function uniqueStopsByLocation(stops = []) {
     seen.add(key);
     return true;
   });
+}
+
+function distanceBetweenCoordinates(first, second) {
+  const radians = (degrees) => (degrees * Math.PI) / 180;
+  const latitudeDelta = radians(second.latitude - first.latitude);
+  const longitudeDelta = radians(second.longitude - first.longitude);
+  const latitude1 = radians(first.latitude);
+  const latitude2 = radians(second.latitude);
+  const haversine =
+    Math.sin(latitudeDelta / 2) ** 2 +
+    Math.cos(latitude1) *
+      Math.cos(latitude2) *
+      Math.sin(longitudeDelta / 2) ** 2;
+
+  return 6371000 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+}
+
+const STOP_ARRIVAL_RADIUS_METERS = 50;
+
+function bearingBetweenCoordinates(first, second) {
+  const radians = (degrees) => (degrees * Math.PI) / 180;
+  const latitude1 = radians(first.latitude);
+  const latitude2 = radians(second.latitude);
+  const longitudeDelta = radians(second.longitude - first.longitude);
+  const y = Math.sin(longitudeDelta) * Math.cos(latitude2);
+  const x =
+    Math.cos(latitude1) * Math.sin(latitude2) -
+    Math.sin(latitude1) * Math.cos(latitude2) * Math.cos(longitudeDelta);
+
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
+function getRemainingRoutePositions(route, location) {
+  if (route.length < 2 || !location) return route;
+
+  let closestIndex = 0;
+  let closestDistance = Infinity;
+
+  route.forEach(([latitude, longitude], index) => {
+    const distance = distanceBetweenCoordinates(location, {
+      latitude,
+      longitude,
+    });
+
+    if (distance < closestDistance) {
+      closestDistance = distance;
+      closestIndex = index;
+    }
+  });
+
+  return route.slice(closestIndex);
 }
 
 function getLocalDateString() {
@@ -93,7 +145,12 @@ function LiveLocationView({ location, follow = true }) {
   return null;
 }
 
-function AnimatedBusMarker({ location, busNumber, follow = false }) {
+function AnimatedBusMarker({
+  location,
+  busNumber,
+  follow = false,
+  navigationHeading = 0,
+}) {
   const [animatedPosition, setAnimatedPosition] = useState([
     location.latitude,
     location.longitude,
@@ -141,8 +198,29 @@ function AnimatedBusMarker({ location, busNumber, follow = false }) {
     };
   }, [location.latitude, location.longitude]);
 
+  const heading =
+    location.heading != null && Number.isFinite(Number(location.heading))
+      ? Number(location.heading)
+      : Number.isFinite(navigationHeading)
+        ? navigationHeading
+        : 0;
+  const navigationIcon = useMemo(
+    () =>
+      divIcon({
+        className: "driver-navigation-marker",
+        html: `<span class="driver-navigation-pulse"></span><span class="driver-navigation-arrow" style="transform: rotate(${heading}deg)"></span>`,
+        iconSize: [42, 42],
+        iconAnchor: [21, 21],
+      }),
+    [heading]
+  );
+
   return (
-    <Marker position={animatedPosition}>
+    <Marker
+      position={animatedPosition}
+      icon={navigationIcon}
+      title={`Driver location, heading ${Math.round(heading)} degrees`}
+    >
       <Popup>
         <strong>🚌 {busNumber || "Assigned bus"}</strong>
         <br />Live driver location
@@ -390,6 +468,7 @@ function App() {
   const [username, setUsername] = useState("");
 
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
 
   // ============================================================
@@ -495,7 +574,13 @@ function App() {
   const [studentFormOpen, setStudentFormOpen] =
     useState(false);
 
+  const [editingStudent, setEditingStudent] =
+    useState(null);
+
   const [studentCreating, setStudentCreating] =
+    useState(false);
+
+  const [showStudentParentPassword, setShowStudentParentPassword] =
     useState(false);
 
   const [studentCreateMessage, setStudentCreateMessage] =
@@ -534,8 +619,12 @@ function App() {
 
   const [driverTripType, setDriverTripType] = useState("PICKUP");
   const [driverAssignment, setDriverAssignment] = useState(null);
+  const driverAssignmentRef = useRef(driverAssignment);
   const [driverAssignmentLoading, setDriverAssignmentLoading] = useState(false);
   const [tripStarting, setTripStarting] = useState(false);
+  const [driverOverviewOpen, setDriverOverviewOpen] = useState(false);
+  const [driverDashboardPosition, setDriverDashboardPosition] = useState(null);
+  const driverDashboardDragRef = useRef(null);
 
   const [tripStatus, setTripStatus] =
     useState("NOT_STARTED");
@@ -550,6 +639,12 @@ function App() {
 
   const [gpsStatus, setGpsStatus] =
     useState("GPS not started");
+  const [stopArrivalNotice, setStopArrivalNotice] = useState(null);
+  const arrivalStopIdsRef = useRef(new Set());
+  const departureStopIdsRef = useRef(new Set());
+  const arrivalToastTimeoutRef = useRef(null);
+  const previousDriverPositionRef = useRef(null);
+  const movementHeadingRef = useRef(null);
 
   const gpsIntervalRef =
     useRef(null);
@@ -570,6 +665,19 @@ function App() {
    */
   const activeTripIdRef =
     useRef(null);
+
+  useEffect(() => {
+    driverAssignmentRef.current = driverAssignment;
+  }, [driverAssignment]);
+
+  useEffect(
+    () => () => {
+      if (arrivalToastTimeoutRef.current) {
+        clearTimeout(arrivalToastTimeoutRef.current);
+      }
+    },
+    []
+  );
 
 
   // ============================================================
@@ -2056,7 +2164,7 @@ function App() {
 
       const response =
         await apiFetch(
-          "http://127.0.0.1:5000/api/students",
+          `${API_BASE_URL}/api/students?include_inactive=1`,
           {
             method: "GET",
             headers: {
@@ -2122,7 +2230,7 @@ function App() {
 
       const response =
         await apiFetch(
-          "http://127.0.0.1:5000/api/admin/routes",
+          `${API_BASE_URL}/api/admin/routes?include_inactive=1`,
           {
             method: "GET",
 
@@ -2210,6 +2318,8 @@ function App() {
 
   const resetStudentForm = () => {
 
+    setEditingStudent(null);
+
     setStudentForm({
       name: "",
       class_name: "",
@@ -2221,6 +2331,7 @@ function App() {
       parent_password: "",
     });
 
+    setShowStudentParentPassword(false);
     setStudentCreateMessage("");
 
     setCreatedParentCredentials(null);
@@ -2243,6 +2354,50 @@ function App() {
 
       return;
 
+    }
+
+    if (editingStudent) {
+      if (!studentForm.name.trim() || !studentForm.class_name.trim()) {
+        setStudentCreateMessage("Student name and class are required.");
+        return;
+      }
+
+      setStudentCreating(true);
+      setStudentCreateMessage("Updating student...");
+      try {
+        const response = await apiFetch(
+          `${API_BASE_URL}/api/students/${editingStudent.id}`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              name: studentForm.name.trim(),
+              class_name: studentForm.class_name.trim(),
+            }),
+          }
+        );
+        const data = await response.json();
+        if (!response.ok) {
+          setStudentCreateMessage(
+            data.message || data.error || "Unable to update student."
+          );
+          return;
+        }
+
+        setStudentFormOpen(false);
+        resetStudentForm();
+        await loadStudents();
+        setStudentCreateMessage(data.message || "Student updated successfully.");
+      } catch (error) {
+        console.error("Update student error:", error);
+        setStudentCreateMessage("Unable to connect to the student service.");
+      } finally {
+        setStudentCreating(false);
+      }
+      return;
     }
 
     if (!studentForm.name.trim()) {
@@ -2311,7 +2466,7 @@ function App() {
 
       const response =
         await apiFetch(
-          "http://127.0.0.1:5000/api/students",
+          `${API_BASE_URL}/api/students`,
           {
             method: "POST",
 
@@ -2410,7 +2565,7 @@ function App() {
 
 
   // ============================================================
-  // PERMANENTLY DELETE STUDENT
+  // DEACTIVATE STUDENT
   // ============================================================
 
   const deleteStudent = async (student) => {
@@ -2425,30 +2580,13 @@ function App() {
 
     const firstConfirmation =
       window.confirm(
-        `PERMANENTLY DELETE ${student.name}?\n\n` +
+        `DEACTIVATE ${student.name}?\n\n` +
         `Student Code: ${student.student_code}\n\n` +
-        `This will permanently remove the student, ` +
-        `registered face, attendance history, ` +
-        `travel status and student notifications.\n\n` +
-        `The family/parent account will be preserved.\n\n` +
-        `This action CANNOT be undone.`
+        `The student will be hidden from active records. ` +
+        `Attendance, face data, family links and trip history will be preserved.`
       );
 
     if (!firstConfirmation) {
-      return;
-    }
-
-    const confirmationCode =
-      window.prompt(
-        `Permanent deletion confirmation.\n\n` +
-        `Type the student code exactly:\n\n` +
-        `${student.student_code}`
-      );
-
-    if (confirmationCode !== student.student_code) {
-      alert(
-        "Deletion cancelled. Student code did not match."
-      );
       return;
     }
 
@@ -2456,7 +2594,7 @@ function App() {
 
       const response =
         await apiFetch(
-          `http://127.0.0.1:5000/api/students/${student.id}`,
+          `${API_BASE_URL}/api/students/${student.id}`,
           {
             method: "DELETE",
             headers: {
@@ -2473,7 +2611,7 @@ function App() {
         alert(
           data.message ||
           data.error ||
-          "Unable to permanently delete student."
+          "Unable to deactivate student."
         );
         return;
       }
@@ -2486,7 +2624,7 @@ function App() {
 
       setStudentCreateMessage(
         data.message ||
-        `${student.name} was permanently deleted.`
+        `${student.name} was deactivated.`
       );
 
     } catch (error) {
@@ -2502,6 +2640,34 @@ function App() {
 
     }
 
+  };
+
+  const restoreStudent = async (student) => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      alert("Please login as Admin.");
+      return;
+    }
+
+    try {
+      const response = await apiFetch(
+        `${API_BASE_URL}/api/students/${student.id}/restore`,
+        {
+          method: "PATCH",
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        alert(data.message || data.error || "Unable to restore student.");
+        return;
+      }
+      await loadStudents();
+      setStudentCreateMessage(data.message || `${student.name} was restored.`);
+    } catch (error) {
+      console.error("Restore student error:", error);
+      alert("Unable to connect to the student service.");
+    }
   };
 
 
@@ -2783,6 +2949,18 @@ function App() {
     setTripStatus("NOT_STARTED");
     setDriverAssignment(null);
     setDriverTripType("PICKUP");
+    setDriverOverviewOpen(false);
+    setDriverDashboardPosition(null);
+    setNavigationFollow(true);
+    arrivalStopIdsRef.current = new Set();
+    departureStopIdsRef.current = new Set();
+    previousDriverPositionRef.current = null;
+    movementHeadingRef.current = null;
+    if (arrivalToastTimeoutRef.current) {
+      clearTimeout(arrivalToastTimeoutRef.current);
+      arrivalToastTimeoutRef.current = null;
+    }
+    setStopArrivalNotice(null);
     setTodayTravelStudents([]);
 
     setDriverLocation(null);
@@ -3207,6 +3385,89 @@ function App() {
    * The browser supplies the actual device location.
    */
 
+  const announceStopTransition = (position, activeTripId) => {
+    if (!activeTripId) return;
+
+    const stops = driverAssignmentRef.current?.stops || [];
+    const getStopId = (stop) =>
+      String(stop.id ?? stop.stop_id ?? `${stop.latitude},${stop.longitude}`);
+    const destinationStop = stops.reduce(
+      (lastStop, stop) =>
+        !lastStop ||
+        Number(stop.stop_order || 0) >= Number(lastStop.stop_order || 0)
+          ? stop
+          : lastStop,
+      null
+    );
+    const destinationStopId = destinationStop
+      ? getStopId(destinationStop)
+      : null;
+    const currentPosition = {
+      latitude: position.coords.latitude,
+      longitude: position.coords.longitude,
+    };
+    const distanceToStop = (stop) => {
+      const latitude = Number(stop.latitude);
+      const longitude = Number(stop.longitude);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+        return Infinity;
+      }
+
+      return distanceBetweenCoordinates(
+        currentPosition,
+        { latitude, longitude }
+      );
+    };
+
+    const nearbyStop = stops.find((stop) => {
+      const stopId = getStopId(stop);
+      return (
+        !arrivalStopIdsRef.current.has(stopId) &&
+        distanceToStop(stop) <= STOP_ARRIVAL_RADIUS_METERS
+      );
+    });
+
+    if (nearbyStop) {
+      const stopId = getStopId(nearbyStop);
+
+      arrivalStopIdsRef.current.add(stopId);
+      setStopArrivalNotice({
+        id: `${activeTripId}-${stopId}-arrived-${Date.now()}`,
+        name: nearbyStop.stop_name || nearbyStop.name || "your stop",
+        status: stopId === destinationStopId ? "DESTINATION" : "ARRIVED",
+      });
+    } else {
+      const departedStop = stops.find((stop) => {
+        const stopId = getStopId(stop);
+
+        return (
+          arrivalStopIdsRef.current.has(stopId) &&
+          !departureStopIdsRef.current.has(stopId) &&
+          distanceToStop(stop) > STOP_ARRIVAL_RADIUS_METERS
+        );
+      });
+
+      if (!departedStop) return;
+
+      const stopId = getStopId(departedStop);
+      departureStopIdsRef.current.add(stopId);
+      setStopArrivalNotice({
+        id: `${activeTripId}-${stopId}-departed-${Date.now()}`,
+        name: departedStop.stop_name || departedStop.name || "your stop",
+        status: "DEPARTED",
+      });
+    }
+
+    if (arrivalToastTimeoutRef.current) {
+      clearTimeout(arrivalToastTimeoutRef.current);
+    }
+
+    arrivalToastTimeoutRef.current = setTimeout(() => {
+      setStopArrivalNotice(null);
+      arrivalToastTimeoutRef.current = null;
+    }, 2000);
+  };
+
   const uploadLiveLocation = async (
     position,
     specificTripId = null
@@ -3238,11 +3499,29 @@ function App() {
 
     const accuracy =
       position.coords.accuracy;
-    const heading =
+    const currentPosition = { latitude, longitude };
+    const previousPosition = previousDriverPositionRef.current;
+    if (
+      previousPosition &&
+      distanceBetweenCoordinates(previousPosition, currentPosition) >= 2
+    ) {
+      movementHeadingRef.current = bearingBetweenCoordinates(
+        previousPosition,
+        currentPosition
+      );
+    }
+    previousDriverPositionRef.current = currentPosition;
+
+    const reportedHeading = Number(position.coords.heading);
+    const hasReportedHeading =
       position.coords.heading !== null &&
-      position.coords.heading !== undefined
-        ? position.coords.heading
-        : null;
+      position.coords.heading !== undefined &&
+      Number.isFinite(reportedHeading) &&
+      reportedHeading >= 0 &&
+      reportedHeading < 360;
+    const heading = hasReportedHeading
+      ? reportedHeading
+      : movementHeadingRef.current;
     const timestamp =
       position.timestamp
         ? new Date(position.timestamp).toISOString()
@@ -3258,6 +3537,8 @@ function App() {
       timestamp,
       recordedAt: timestamp,
     });
+
+    announceStopTransition(position, activeTripId);
 
     setGpsStatus(
       `GPS LIVE • Accuracy ±${Math.round(accuracy)} m`
@@ -3412,6 +3693,12 @@ function App() {
         activeTripIdRef.current = activeTripId;
         setTripStatus("IN_PROGRESS");
         setDriverTripType(data.trip.trip_type || "PICKUP");
+        arrivalStopIdsRef.current = new Set();
+        departureStopIdsRef.current = new Set();
+        previousDriverPositionRef.current = null;
+        movementHeadingRef.current = null;
+        setNavigationFollow(true);
+        setDriverOverviewOpen(false);
 
         setAttendanceMessage(
           "Active trip restored after refresh."
@@ -3716,13 +4003,19 @@ function App() {
       activeTripIdRef.current = newTripId;
       setTripStatus("IN_PROGRESS");
       setDriverTripType(data.trip_type || tripType);
+      arrivalStopIdsRef.current = new Set();
+      departureStopIdsRef.current = new Set();
+      previousDriverPositionRef.current = null;
+      movementHeadingRef.current = null;
+      setStopArrivalNotice(null);
+      setNavigationFollow(true);
+      setDriverOverviewOpen(false);
       attendanceMarkedRef.current = {};
       setAttendanceMessage(`${data.trip_type || tripType} trip started. GPS is starting.`);
 
       // A trip is successfully created even if the browser later denies GPS.
       startDriverGPS(newTripId);
       loadTodayTravelStudents();
-      alert(`${data.trip_type || tripType} trip started successfully. Trip ID: ${newTripId}`);
     } catch (error) {
       console.error("Start trip error:", error);
       const message = error?.message || "Could not reach the backend. Check that Flask is running on port 5000.";
@@ -3816,6 +4109,15 @@ function App() {
 
         stopDriverGPS();
 
+        arrivalStopIdsRef.current = new Set();
+        departureStopIdsRef.current = new Set();
+        previousDriverPositionRef.current = null;
+        movementHeadingRef.current = null;
+        if (arrivalToastTimeoutRef.current) {
+          clearTimeout(arrivalToastTimeoutRef.current);
+          arrivalToastTimeoutRef.current = null;
+        }
+        setStopArrivalNotice(null);
 
         setTripStatus(
           "COMPLETED"
@@ -3829,11 +4131,6 @@ function App() {
 
 
         setAttendanceMessage(
-          "Trip completed successfully."
-        );
-
-
-        alert(
           "Trip completed successfully."
         );
 
@@ -4167,16 +4464,27 @@ function App() {
             </label>
 
 
-            <input
-              type="password"
-              placeholder="Enter password"
-              value={password}
-              onChange={(event) =>
-                setPassword(
-                  event.target.value
-                )
-              }
-            />
+            <div className="login-password-field">
+              <input
+                type={showPassword ? "text" : "password"}
+                placeholder="Enter password"
+                value={password}
+                onChange={(event) =>
+                  setPassword(
+                    event.target.value
+                  )
+                }
+              />
+              <button
+                className="password-toggle"
+                type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword((visible) => !visible)}
+              >
+                {showPassword ? "Hide" : "Show"}
+              </button>
+            </div>
 
 
             <button
@@ -4208,6 +4516,86 @@ function App() {
     [17.289612892928957, 76.86886054620065],
     15
   );
+
+  const driverNavigationPositions =
+    tripStatus === "IN_PROGRESS"
+      ? getRemainingRoutePositions(roadRoutePositions, driverLocation)
+      : [];
+  const nextDriverStop =
+    busEta?.stops?.find(
+      (stop) => stop.is_next && stop.status !== "ARRIVED"
+    ) ||
+    busEta?.stops?.find((stop) => stop.status !== "ARRIVED") ||
+    driverAssignment?.stops?.[0] ||
+    null;
+  const directionToNextStop =
+    driverLocation && nextDriverStop
+      ? bearingBetweenCoordinates(driverLocation, {
+          latitude: Number(nextDriverStop.latitude),
+          longitude: Number(nextDriverStop.longitude),
+        })
+      : null;
+  const driverNavigationHeading =
+    driverLocation?.heading != null &&
+    Number.isFinite(Number(driverLocation.heading))
+      ? Number(driverLocation.heading)
+      : directionToNextStop ?? 0;
+
+  const handleDashboardPointerDown = (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+
+    const bounds = event.currentTarget.getBoundingClientRect();
+    driverDashboardDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      left: bounds.left,
+      top: bounds.top,
+      moved: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handleDashboardPointerMove = (event) => {
+    const drag = driverDashboardDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+
+    const deltaX = event.clientX - drag.startX;
+    const deltaY = event.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(deltaX, deltaY) < 6) return;
+    drag.moved = true;
+
+    setDriverDashboardPosition({
+      x: Math.max(
+        8,
+        Math.min(
+          window.innerWidth - event.currentTarget.offsetWidth - 8,
+          drag.left + deltaX
+        )
+      ),
+      y: Math.max(
+        8,
+        Math.min(
+          window.innerHeight - event.currentTarget.offsetHeight - 8,
+          drag.top + deltaY
+        )
+      ),
+    });
+  };
+
+  const handleDashboardPointerUp = (event) => {
+    const drag = driverDashboardDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+
+    if (!drag.moved) {
+      setDriverOverviewOpen((open) => !open);
+    }
+
+    driverDashboardDragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
 
   if (
     selectedRole ===
@@ -5070,7 +5458,9 @@ function App() {
                   Student:
                   {" "}
                   <strong>
-                    Mahantesh
+                    {selectedParentChild?.name || (
+                      parentChildrenLoading ? "Loading child..." : "No child linked"
+                    )}
                   </strong>
                 </p>
 
@@ -5079,7 +5469,10 @@ function App() {
                   Student ID:
                   {" "}
                   <strong>
-                    STU001
+                    {selectedParentChild?.student_code ||
+                      (selectedParentChild?.id
+                        ? `ID ${selectedParentChild.id}`
+                        : "Not available")}
                   </strong>
                 </p>
 
@@ -5172,8 +5565,16 @@ function App() {
             <div className="admin-style-map-title">
               <span className="admin-style-map-title-icon">📍</span>
               <div>
-                <strong>Live Bus Location</strong>
-                <small>Your current location in real time</small>
+                <strong>
+                  {tripStatus === "IN_PROGRESS"
+                    ? "Trip Navigation"
+                    : "Live Bus Location"}
+                </strong>
+                <small>
+                  {tripStatus === "IN_PROGRESS"
+                    ? "Following your route to the next stop"
+                    : "Your current location in real time"}
+                </small>
               </div>
             </div>
 
@@ -5185,8 +5586,7 @@ function App() {
                     : [Number(driverAssignment.stops[0].latitude), Number(driverAssignment.stops[0].longitude)]}
                   zoom={15}
                   className="admin-style-map"
-                  onMoveStart={() => setNavigationFollow(false)}
-                  onZoomStart={() => setNavigationFollow(false)}
+                  onDragStart={() => setNavigationFollow(false)}
                 >
                   <TileLayer
                     attribution="&copy; OpenStreetMap contributors"
@@ -5198,9 +5598,10 @@ function App() {
                       follow={navigationFollow}
                     />
                   )}
-                  {roadRoutePositions.length > 1 && (
+                  {tripStatus === "IN_PROGRESS" &&
+                    driverNavigationPositions.length > 1 && (
                     <Polyline
-                      positions={roadRoutePositions}
+                      positions={driverNavigationPositions}
                       pathOptions={{
                         color: "#2563eb",
                         weight: 7,
@@ -5209,7 +5610,7 @@ function App() {
                       }}
                     />
                   )}
-                  {roadRouteLegs.filter((leg) =>
+                  {tripStatus === "IN_PROGRESS" && roadRouteLegs.filter((leg) =>
                     leg.midpoint?.every(Number.isFinite) &&
                     Number.isFinite(leg.durationSeconds)
                   ).map((leg, index) => {
@@ -5244,13 +5645,6 @@ function App() {
                       </CircleMarker>
                     );
                   })}
-                  {driverAssignment?.stops?.length > 0 && (
-                    <Polyline
-                      positions={driverAssignment.stops
-                        .filter((stop) => Number.isFinite(Number(stop.latitude)) && Number.isFinite(Number(stop.longitude)))
-                        .map((stop) => [Number(stop.latitude), Number(stop.longitude)])}
-                    />
-                  )}
                   {uniqueStopsByLocation(driverAssignment?.stops || []).map((stop) => (
                     <Marker
                       key={`stop-${stop.id}`}
@@ -5277,6 +5671,7 @@ function App() {
                       location={driverLocation}
                       busNumber={driverAssignment?.bus?.bus_number}
                       follow={navigationFollow}
+                      navigationHeading={driverNavigationHeading}
                     />
                   )}
                 </MapContainer>
@@ -5287,7 +5682,81 @@ function App() {
                   <p>Ask Admin to assign a bus, route and route stops.</p>
                 </div>
               )}
+              {tripStatus === "IN_PROGRESS" && driverLocation && (
+                <div
+                  className="driver-navigation-compass"
+                  role="img"
+                  aria-label={`Bus heading ${Math.round(driverNavigationHeading)} degrees`}
+                >
+                  <b className="driver-navigation-compass-north">N</b>
+                  <span
+                    className="driver-navigation-compass-direction"
+                    style={{ transform: `rotate(${driverNavigationHeading}deg)` }}
+                  >
+                    <i aria-hidden="true">▲</i>
+                  </span>
+                  <small>{Math.round(driverNavigationHeading)}°</small>
+                </div>
+              )}
             </div>
+
+            {tripStatus === "IN_PROGRESS" && nextDriverStop && (
+              <div className="driver-navigation-guidance" role="status">
+                <span aria-hidden="true">↗</span>
+                <div>
+                  <small>NEXT STOP</small>
+                  <strong>{nextDriverStop.stop_name || nextDriverStop.name}</strong>
+                </div>
+                <b>
+                  {nextDriverStop.eta_seconds == null
+                    ? "Follow route"
+                    : `${Math.max(1, Math.round(nextDriverStop.eta_seconds / 60))} min`}
+                </b>
+              </div>
+            )}
+
+            {stopArrivalNotice && (
+              <div
+                key={stopArrivalNotice.id}
+                className={`stop-arrival-toast${stopArrivalNotice.status === "DEPARTED" ? " is-departure" : " is-arrival"}${stopArrivalNotice.status === "DESTINATION" ? " is-destination" : ""}`}
+                role="status"
+                aria-live="polite"
+              >
+                {stopArrivalNotice.status !== "DEPARTED" ? (
+                  <>
+                    <div className="stop-arrival-celebration" aria-hidden="true">
+                      <div className="stop-arrival-confetti">
+                        {Array.from({ length: 16 }, (_, index) => (
+                          <i key={index} />
+                        ))}
+                      </div>
+                      <div className="stop-arrival-success-icon">
+                        <svg viewBox="0 0 64 64" focusable="false">
+                          <path d="M14 34 27 47 51 19" />
+                        </svg>
+                      </div>
+                    </div>
+                    <div className="stop-arrival-copy">
+                      <small>
+                        {stopArrivalNotice.status === "DESTINATION"
+                          ? "DESTINATION REACHED"
+                          : "STOP REACHED"}
+                      </small>
+                      <strong>{stopArrivalNotice.name}</strong>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span aria-hidden="true">↗</span>
+                    <div>
+                      <small>BUS DEPARTED</small>
+                      <strong>{stopArrivalNotice.name}</strong>
+                    </div>
+                    <span aria-hidden="true">✓</span>
+                  </>
+                )}
+              </div>
+            )}
 
             {!navigationFollow && (
               <button
@@ -5323,7 +5792,16 @@ function App() {
             </div>
           </section>
 
-          <aside className="admin-style-dashboard-panel">
+          {driverOverviewOpen && (
+          <aside className="admin-style-dashboard-panel driver-dashboard-overview">
+            <button
+              type="button"
+              className="driver-overview-close"
+              aria-label="Close driver overview"
+              onClick={() => setDriverOverviewOpen(false)}
+            >
+              ×
+            </button>
 
             <div className="admin-style-panel-heading">
               <div className="admin-style-panel-icon">🚌</div>
@@ -5686,6 +6164,7 @@ function App() {
 
 
           <button
+            type="button"
             className="camera-button"
             onClick={
               cameraActive
@@ -5924,15 +6403,49 @@ function App() {
             </div>
 
           </aside>
+          )}
         </div>
+
+        <button
+          type="button"
+          className="driver-dashboard-toggle"
+          aria-label={driverOverviewOpen ? "Close driver dashboard" : "Open driver dashboard"}
+          aria-expanded={driverOverviewOpen}
+          style={driverDashboardPosition
+            ? {
+                left: `${driverDashboardPosition.x}px`,
+                top: `${driverDashboardPosition.y}px`,
+                right: "auto",
+                bottom: "auto",
+              }
+            : undefined}
+          onPointerDown={handleDashboardPointerDown}
+          onPointerMove={handleDashboardPointerMove}
+          onPointerUp={handleDashboardPointerUp}
+          onPointerCancel={() => {
+            driverDashboardDragRef.current = null;
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              setDriverOverviewOpen((open) => !open);
+            }
+          }}
+        >
+          <span aria-hidden="true">▦</span>
+          <small>Dashboard</small>
+        </button>
 
         <nav className="admin-style-bottom-nav">
           <button
             className={!selectedMenu ? "active" : ""}
-            onClick={() => setSelectedMenu(null)}
+            onClick={() => {
+              setSelectedMenu(null);
+              setDriverOverviewOpen((open) => !open);
+            }}
           >
-            <span>🏠</span>
-            <small>Home</small>
+            <span>▦</span>
+            <small>Dashboard</small>
           </button>
 
           <button
@@ -5945,12 +6458,7 @@ function App() {
 
           <button
             className="admin-nav-scroll"
-            onClick={() =>
-              document.querySelector(".driver-trip-card")?.scrollIntoView({
-                behavior: "smooth",
-                block: "center",
-              })
-            }
+            onClick={() => setDriverOverviewOpen(true)}
           >
             <span>🚌</span>
             <small>Trip</small>
@@ -5958,12 +6466,7 @@ function App() {
 
           <button
             className="admin-nav-scroll"
-            onClick={() =>
-              document.querySelector(".driver-gps-card")?.scrollIntoView({
-                behavior: "smooth",
-                block: "center",
-              })
-            }
+            onClick={() => setDriverOverviewOpen(true)}
           >
             <span>📍</span>
             <small>GPS</small>
@@ -6343,6 +6846,27 @@ function App() {
 
             </div>
 
+            <div className="adm-metric-row figma-student-metrics">
+              <div className="adm-metric-card">
+                <span>Student records</span>
+                <strong>{students.length}</strong>
+                <small>Students in the transport directory</small>
+              </div>
+              <div className="adm-metric-card">
+                <span>Bus assignments</span>
+                <strong>
+                  {students.filter((student) => student.bus_id != null).length}
+                </strong>
+                <small>Students currently linked to a bus</small>
+              </div>
+              <div className="adm-metric-card">
+                <span>Parent links</span>
+                <strong>
+                  {students.filter((student) => student.parent?.username).length}
+                </strong>
+                <small>Students with a linked family account</small>
+              </div>
+            </div>
 
             {studentCreateMessage && (
 
@@ -6404,7 +6928,25 @@ function App() {
 
             {studentFormOpen && (
 
+              <>
+              {editingStudent && (
+                <button
+                  type="button"
+                  className="crud-edit-backdrop"
+                  aria-hidden="true"
+                  tabIndex={-1}
+                  onClick={() => {
+                    setStudentFormOpen(false);
+                    resetStudentForm();
+                  }}
+                  disabled={studentCreating}
+                />
+              )}
               <form
+                className={editingStudent ? "crud-edit-dialog" : undefined}
+                role={editingStudent ? "dialog" : undefined}
+                aria-modal={editingStudent ? "true" : undefined}
+                aria-labelledby={editingStudent ? "student-edit-title" : undefined}
                 onSubmit={createStudent}
                 style={{
                   marginTop: "18px",
@@ -6414,14 +6956,29 @@ function App() {
                   border: "1px solid #e4e8ef",
                 }}
               >
+                {editingStudent && (
+                  <button
+                    type="button"
+                    className="crud-edit-close"
+                    aria-label="Close student editor"
+                    onClick={() => {
+                      setStudentFormOpen(false);
+                      resetStudentForm();
+                    }}
+                    disabled={studentCreating}
+                  >
+                    ×
+                  </button>
+                )}
 
-                <h3>
-                  Add Student
+                <h3 id={editingStudent ? "student-edit-title" : undefined}>
+                  {editingStudent ? "Edit Student" : "Add Student"}
                 </h3>
 
                 <p>
-                  Enter the parent details and create a password for the parent account.
-                  If an existing Parent ID is used, the password will be changed for that account.
+                  {editingStudent
+                    ? "Update the student name and class. Parent accounts are managed separately."
+                    : "Enter the parent details and create a password for the parent account. If an existing Parent ID is used, the password will be changed for that account."}
                 </p>
 
 
@@ -6456,10 +7013,10 @@ function App() {
                       }
                       placeholder="Enter student name"
                       required
+                      autoFocus={Boolean(editingStudent)}
                     />
 
                   </label>
-
 
                   <label
                     style={{
@@ -6487,6 +7044,7 @@ function App() {
 
                   </label>
 
+                  {!editingStudent && <>
 
                   <label
                     style={{
@@ -6575,21 +7133,34 @@ function App() {
                   >
                     Parent Password
 
-                    <input
-                      type="password"
-                      value={studentForm.parent_password}
-                      onChange={(event) =>
-                        setStudentForm(
-                          (previous) => ({
-                            ...previous,
-                            parent_password: event.target.value,
-                          })
-                        )
-                      }
-                      placeholder="Create password (min 6 characters)"
-                      minLength={6}
-                      required
-                    />
+                    <div className="adm-password-field">
+                      <input
+                        type={showStudentParentPassword ? "text" : "password"}
+                        value={studentForm.parent_password}
+                        onChange={(event) =>
+                          setStudentForm(
+                            (previous) => ({
+                              ...previous,
+                              parent_password: event.target.value,
+                            })
+                          )
+                        }
+                        placeholder="Create password (min 6 characters)"
+                        minLength={6}
+                        required
+                      />
+                      <button
+                        className="password-toggle"
+                        type="button"
+                        aria-label={showStudentParentPassword ? "Hide password" : "Show password"}
+                        aria-pressed={showStudentParentPassword}
+                        onClick={() =>
+                          setShowStudentParentPassword((visible) => !visible)
+                        }
+                      >
+                        {showStudentParentPassword ? "Hide" : "Show"}
+                      </button>
+                    </div>
 
                   </label>
 
@@ -6645,6 +7216,7 @@ function App() {
 
                   </label>
 
+                </>}
                 </div>
 
 
@@ -6663,8 +7235,8 @@ function App() {
                     disabled={studentCreating}
                   >
                     {studentCreating
-                      ? "Creating..."
-                      : "Create Student"}
+                      ? (editingStudent ? "Saving..." : "Creating...")
+                      : (editingStudent ? "Save Changes" : "Create Student")}
                   </button>
 
 
@@ -6686,6 +7258,7 @@ function App() {
                 </div>
 
               </form>
+              </>
 
             )}
 
@@ -6785,17 +7358,11 @@ function App() {
                 }
 
                 return (
-                  <div className="figma-student-table" role="table" aria-label="Student intelligence">
-                    <div className="figma-student-thead" role="row">
-                      <span role="columnheader">STUDENT</span>
-                      <span role="columnheader">ID / CLASS</span>
-                      <span role="columnheader">PARENT</span>
-                      <span role="columnheader">ASSIGNED BUS</span>
-                      <span role="columnheader">FACE</span>
-                      <span role="columnheader">STATUS</span>
-                      <span role="columnheader">ACTIONS</span>
-                    </div>
-
+                  <div
+                    className="adm-attendance-bus-grid admin-record-grid"
+                    role="list"
+                    aria-label="Student records"
+                  >
                     {visibleStudents.map((student) => {
                       const parent = student.parent || {};
                       const parentName =
@@ -6803,65 +7370,103 @@ function App() {
                         parent.mother_name ||
                         parent.username ||
                         "Not assigned";
-                      const status = String(student.status || "ACTIVE").toUpperCase();
-                      const initials = String(student.name || "ST")
-                        .trim()
-                        .split(/\s+/)
-                        .slice(0, 2)
-                        .map((part) => part[0])
-                        .join("")
-                        .toUpperCase();
+                      const status = student.is_active
+                        ? String(student.status || "ACTIVE").toUpperCase()
+                        : "INACTIVE";
+                      const assignedBus = adminBuses.find(
+                        (bus) => String(bus.id) === String(student.bus_id)
+                      );
 
                       return (
-                        <div className="figma-student-row" key={student.id} role="row">
-                          <div className="figma-student-cell figma-student-primary" role="cell">
-                            <span className="figma-student-avatar">{initials || "ST"}</span>
-                            <span>
-                              <strong>{student.name || "Unnamed student"}</strong>
-                              <small>{student.is_active ? "ACTIVE RECORD" : "INACTIVE RECORD"}</small>
+                        <article
+                          className="adm-attendance-bus-card admin-record-card student-record-card"
+                          key={student.id}
+                          role="listitem"
+                        >
+                          <div className="adm-attendance-bus-card-top">
+                            <span>👨‍🎓 STUDENT</span>
+                            <span className={`figma-status-chip ${status === "ACTIVE" ? "success" : "neutral"}`}>
+                              <i aria-hidden="true"></i>
+                              {status}
                             </span>
                           </div>
-
-                          <div className="figma-student-cell" role="cell">
-                            <strong>{student.student_code || "—"}</strong>
-                            <small>{student.class_name || "CLASS NOT ASSIGNED"}</small>
+                          <strong className="admin-record-card-title">
+                            {student.name || "Unnamed student"}
+                          </strong>
+                          <span className="adm-attendance-bus-route">
+                            {student.student_code || `Student ID ${student.id}`}
+                            {" · "}
+                            {student.class_name || "Class not assigned"}
+                          </span>
+                          <div className="admin-record-card-details">
+                            <p className="admin-record-card-detail">
+                              <strong>Parent:</strong>{" "}
+                              {parent.username || "Not assigned"} · {parentName}
+                            </p>
+                            <p className="admin-record-card-detail">
+                              <strong>Assigned bus:</strong>{" "}
+                              {assignedBus?.bus_number ||
+                                (student.bus_id ? `Bus ID ${student.bus_id}` : "Not assigned")}
+                            </p>
+                            <p className="admin-record-card-detail">
+                              <strong>Face:</strong>{" "}
+                              {student.has_face ? "Verified" : "Registration pending"}
+                            </p>
                           </div>
 
-                          <div className="figma-student-cell" role="cell">
-                            <strong>{parent.username || "Not assigned"}</strong>
-                            <small>{parentName}</small>
-                          </div>
-
-                          <div className="figma-student-cell" role="cell">
+                          <label className="admin-record-select-label">
+                            Assign bus
                             <select
                               aria-label={`Assign bus to ${student.name}`}
                               value={student.bus_id ?? ""}
                               onChange={(event) => assignStudentBus(student.id, event.target.value)}
-                              style={{ maxWidth: "160px", minWidth: "125px" }}
+                              disabled={!student.is_active}
                             >
                               <option value="">Unassigned</option>
                               {adminBuses.map((bus) => (
                                 <option key={bus.id} value={bus.id}>{bus.bus_number}</option>
                               ))}
                             </select>
-                            <small>{student.bus_id ? "ASSIGNED" : "WAITING"}</small>
-                          </div>
+                          </label>
 
-                          <div className="figma-student-cell" role="cell">
-                            <span className={`figma-status-chip ${student.has_face ? "success" : "warning"}`}>
-                              <i aria-hidden="true"></i>
-                              {student.has_face ? "VERIFIED" : "PENDING"}
-                            </span>
-                          </div>
+                          <div className="admin-record-card-actions">
+                            {!student.is_active ? (
+                              <button
+                                type="button"
+                                className="figma-row-action primary"
+                                onClick={() => restoreStudent(student)}
+                                title="Restore student"
+                                aria-label={`Restore ${student.name}`}
+                              >
+                                RESTORE
+                              </button>
+                            ) : (
+                              <>
+                            <button
+                              type="button"
+                              className="figma-row-action primary"
+                              onClick={() => {
+                                setEditingStudent(student);
+                                setStudentForm({
+                                  name: student.name || "",
+                                  class_name: student.class_name || "",
+                                  father_name: "",
+                                  mother_name: "",
+                                  phone: "",
+                                  email: "",
+                                  parent_username: "",
+                                  parent_password: "",
+                                });
+                                setStudentCreateMessage("");
+                                setStudentFormOpen(true);
+                                setFaceRegistrationOpen(false);
+                              }}
+                              title="Edit student"
+                              aria-label={`Edit ${student.name}`}
+                            >
+                              EDIT
+                            </button>
 
-                          <div className="figma-student-cell" role="cell">
-                            <span className={`figma-status-chip ${status === "ACTIVE" ? "success" : "neutral"}`}>
-                              <i aria-hidden="true"></i>
-                              {status}
-                            </span>
-                          </div>
-
-                          <div className="figma-student-actions" role="cell">
                             <button
                               type="button"
                               className="figma-row-action primary"
@@ -6876,13 +7481,15 @@ function App() {
                               type="button"
                               className="figma-row-action danger"
                               onClick={() => deleteStudent(student)}
-                              title="Delete student"
-                              aria-label={`Delete ${student.name}`}
+                              title="Deactivate student"
+                              aria-label={`Deactivate ${student.name}`}
                             >
-                              DELETE
+                              DEACTIVATE
                             </button>
+                              </>
+                            )}
                           </div>
-                        </div>
+                        </article>
                       );
                     })}
                   </div>

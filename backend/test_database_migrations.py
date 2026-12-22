@@ -143,6 +143,28 @@ class DatabaseMigrationTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_announcements_can_be_deactivated_without_deleting_history(self):
+        initialize_database()
+
+        connection = get_connection()
+        try:
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(events)"
+                )
+            }
+            self.assertIn("is_active", columns)
+            self.assertEqual(
+                connection.execute(
+                    "SELECT dflt_value FROM pragma_table_info('events') "
+                    "WHERE name = 'is_active'"
+                ).fetchone()["dflt_value"],
+                "1",
+            )
+        finally:
+            connection.close()
+
     def test_attendance_indexes_exist_after_initialization(self):
         initialize_database()
 
