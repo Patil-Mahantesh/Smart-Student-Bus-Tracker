@@ -16,6 +16,10 @@ import "leaflet/dist/leaflet.css";
 import "./App.css";
 import StopManagement from "./StopManagement";
 import AdminWorkspace from "./AdminWorkspace";
+import {
+  fetchOsrmRoute,
+  osrmRouteToLeafletPositions,
+} from "./roadRouting";
 
 import {
   parentMenu,
@@ -25,9 +29,19 @@ import {
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:5000").replace(/\/+$/, "");
 const INSTITUTION_LOCATION = {
   name: "Shetty Institute of Technology",
-  latitude: 17.289612892928957,
-  longitude: 76.86886054620065,
+  latitude: 17.288002,
+  longitude: 76.868086,
 };
+const ADMIN_MAP_ROUTE_COLORS = [
+  "#2563eb",
+  "#0f9f92",
+  "#8b5cf6",
+  "#f97316",
+  "#db2777",
+  "#16a34a",
+  "#0891b2",
+  "#ca8a04",
+];
 
 function uniqueStopsByLocation(stops = []) {
   const seen = new Set();
@@ -248,22 +262,13 @@ async function fetchOsrmRoadRoute(origin, stops) {
     return { positions: [], legs: [] };
   }
 
-  const path = coordinates
-    .map((point) => `${point.longitude},${point.latitude}`)
-    .join(";");
-
   try {
-    const response = await fetch(
-      `https://router.project-osrm.org/route/v1/driving/${path}?overview=full&geometries=geojson&steps=true`
-    );
-    const data = await response.json();
-    if (!response.ok || data.code !== "Ok") {
+    const route = await fetchOsrmRoute(coordinates, { steps: true });
+    if (!route) {
       return { positions: [], legs: [] };
     }
 
-    const route = data.routes?.[0];
-    const positions = (route?.geometry?.coordinates || [])
-      .map(([longitude, latitude]) => [latitude, longitude]);
+    const positions = osrmRouteToLeafletPositions(route);
     const legs = (route?.legs || []).map((leg, index) => {
       const legCoordinates = (leg.steps || [])
         .flatMap((step) => step.geometry?.coordinates || [])
@@ -350,6 +355,29 @@ function PersistentMapView({ storageKey }) {
       map.off("zoomend", saveMapView);
     };
   }, [map, storageKey]);
+
+  return null;
+}
+
+function FitMapToPoints({ points }) {
+  const map = useMap();
+  const hasFittedRef = useRef(false);
+
+  useEffect(() => {
+    if (hasFittedRef.current || points.length === 0) return;
+
+    if (points.length === 1) {
+      map.setView(points[0], 14, { animate: true });
+    } else {
+      map.fitBounds(points, {
+        padding: [32, 32],
+        maxZoom: 14,
+        animate: true,
+      });
+    }
+
+    hasFittedRef.current = true;
+  }, [map, points]);
 
   return null;
 }
@@ -554,6 +582,134 @@ function App() {
     useState([]);
 
   const [adminBuses, setAdminBuses] = useState([]);
+  const [adminStops, setAdminStops] = useState([]);
+  const [adminLegendOpen, setAdminLegendOpen] = useState(false);
+  const [adminRoadRoutes, setAdminRoadRoutes] = useState({});
+  const [adminRouteFailures, setAdminRouteFailures] = useState(0);
+
+  const adminMapData = useMemo(() => {
+    const stopsByRoute = new Map();
+    const routeNamesById = new Map(
+      routes.map((route) => [String(route.id), route.route_name])
+    );
+    const stopPointsByLocation = new Map();
+
+    adminStops.forEach((stop) => {
+      const latitude = Number(stop.latitude);
+      const longitude = Number(stop.longitude);
+      if (
+        stop.latitude == null ||
+        stop.longitude == null ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180
+      ) {
+        return;
+      }
+
+      const routeId = String(stop.route_id);
+      const routeStops = stopsByRoute.get(routeId) || [];
+      routeStops.push({ ...stop, latitude, longitude });
+      stopsByRoute.set(routeId, routeStops);
+
+      const locationKey = `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
+      const stopPoint = stopPointsByLocation.get(locationKey) || {
+        latitude,
+        longitude,
+        name: stop.stop_name || "Stop",
+        routeNames: [],
+      };
+      const routeName =
+        routeNamesById.get(routeId) || stop.route_name || "Route";
+      if (!stopPoint.routeNames.includes(routeName)) {
+        stopPoint.routeNames.push(routeName);
+      }
+      stopPointsByLocation.set(locationKey, stopPoint);
+    });
+
+    const routeLayers = routes.map((route, index) => {
+      const stops = (stopsByRoute.get(String(route.id)) || [])
+        .slice()
+        .sort(
+          (first, second) =>
+            Number(first.stop_order || 0) - Number(second.stop_order || 0)
+        );
+
+      return {
+        id: route.id,
+        name: route.route_name || route.route_code || `Route ${index + 1}`,
+        color:
+          ADMIN_MAP_ROUTE_COLORS[index % ADMIN_MAP_ROUTE_COLORS.length],
+        active: !(
+          route.is_active === false ||
+          route.is_active === 0 ||
+          route.is_active === "0"
+        ),
+        stopCount: stops.length,
+        points: adminRoadRoutes[String(route.id)] || [],
+      };
+    });
+    const routeColorsById = new Map(
+      routeLayers.map((route) => [String(route.id), route.color])
+    );
+    const buses = adminBuses.map((bus) => {
+      const routeColor = routeColorsById.get(String(bus.route_id)) || "#2563eb";
+      return {
+        ...bus,
+        routeColor,
+        icon: divIcon({
+          className: "admin-live-bus-marker",
+          html: `<span style="--bus-route-color:${routeColor}" aria-hidden="true">🚌</span>`,
+          iconSize: [36, 36],
+          iconAnchor: [18, 18],
+          popupAnchor: [0, -18],
+        }),
+      };
+    });
+
+    const stopPoints = Array.from(stopPointsByLocation.values());
+    const liveBuses = buses.flatMap((bus) => {
+      const latitude = Number(bus.latitude);
+      const longitude = Number(bus.longitude);
+      if (
+        bus.latitude == null ||
+        bus.longitude == null ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180
+      ) {
+        return [];
+      }
+
+      return [{ ...bus, latitude, longitude }];
+    });
+    const pointKeys = new Set();
+    const boundsPoints = [
+      ...routeLayers.flatMap((route) => route.points),
+      ...stopPoints.map((stop) => [stop.latitude, stop.longitude]),
+      ...liveBuses.map((bus) => [bus.latitude, bus.longitude]),
+    ].filter(([latitude, longitude]) => {
+      const key = `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
+      if (pointKeys.has(key)) return false;
+      pointKeys.add(key);
+      return true;
+    });
+
+    return {
+      routeLayers,
+      buses,
+      stopPoints,
+      liveBuses,
+      boundsPoints,
+      mappedRouteCount: routeLayers.filter((route) => route.points.length > 1).length,
+    };
+  }, [adminBuses, adminRoadRoutes, adminStops, routes]);
 
   const [adminOverview, setAdminOverview] = useState({
     students: 0,
@@ -2291,6 +2447,25 @@ function App() {
     }
   };
 
+  const loadAdminStops = async () => {
+    const token = localStorage.getItem("token");
+    if (!token) return;
+
+    try {
+      const response = await apiFetch(`${API_BASE_URL}/api/stops`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to load stops.");
+      }
+      setAdminStops(data.stops || []);
+    } catch (error) {
+      console.error("Admin map stops loading error:", error);
+    }
+  };
+
 
   const assignStudentBus = async (studentId, rawBusId) => {
     const token = localStorage.getItem("token");
@@ -2735,8 +2910,90 @@ function App() {
       loadStudents();
       loadRoutes();
       loadAdminBuses();
+      loadAdminStops();
     }
 
+  }, [selectedRole, selectedMenu]);
+
+  useEffect(() => {
+    if (selectedRole !== "ADMIN_HOME" || selectedMenu !== null) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    const stopsByRoute = new Map();
+    adminStops.forEach((stop) => {
+      const routeId = String(stop.route_id);
+      const routeStops = stopsByRoute.get(routeId) || [];
+      routeStops.push(stop);
+      stopsByRoute.set(routeId, routeStops);
+    });
+
+    const loadRoadRoutes = async () => {
+      const results = await Promise.all(
+        routes.map(async (route) => {
+          const points = (stopsByRoute.get(String(route.id)) || [])
+            .slice()
+            .sort(
+              (first, second) =>
+                Number(first.stop_order || 0) -
+                Number(second.stop_order || 0)
+            )
+            .map((stop) => ({
+              latitude: Number(stop.latitude),
+              longitude: Number(stop.longitude),
+            }));
+
+          if (points.length < 2) {
+            return { id: String(route.id), positions: [], failed: false };
+          }
+
+          try {
+            const roadRoute = await fetchOsrmRoute(points, {
+              signal: controller.signal,
+            });
+            const positions = osrmRouteToLeafletPositions(roadRoute);
+            if (positions.length < 2) {
+              throw new Error("The routing service returned an empty route.");
+            }
+            return { id: String(route.id), positions, failed: false };
+          } catch (error) {
+            if (error.name === "AbortError") throw error;
+            console.error(
+              `Unable to load road route for ${route.route_name || route.id}:`,
+              error
+            );
+            return { id: String(route.id), positions: [], failed: true };
+          }
+        })
+      );
+
+      setAdminRoadRoutes(
+        Object.fromEntries(
+          results.map(({ id, positions }) => [id, positions])
+        )
+      );
+      setAdminRouteFailures(
+        results.filter((result) => result.failed).length
+      );
+    };
+
+    loadRoadRoutes().catch((error) => {
+      if (error.name !== "AbortError") {
+        console.error("Unable to load admin road routes:", error);
+      }
+    });
+
+    return () => controller.abort();
+  }, [adminStops, routes, selectedMenu, selectedRole]);
+
+  useEffect(() => {
+    if (selectedRole !== "ADMIN_HOME" || selectedMenu !== null) {
+      return;
+    }
+
+    const interval = setInterval(loadAdminBuses, 5000);
+    return () => clearInterval(interval);
   }, [selectedRole, selectedMenu]);
 
 
@@ -4513,7 +4770,7 @@ function App() {
 
   const parentMapView = getSavedMapView(
     "smart-student-parent-map-view",
-    [17.289612892928957, 76.86886054620065],
+    [17.288002, 76.868086],
     15
   );
 
@@ -6494,7 +6751,7 @@ function App() {
 
   const adminMapView = getSavedMapView(
     "smart-student-admin-map-view",
-    [17.289612892928957, 76.86886054620065],
+    [17.288002, 76.868086],
     15
   );
 
@@ -7700,6 +7957,14 @@ function App() {
 
         {/* SYSTEM OVERVIEW */}
 
+        <section className="admin-dashboard-welcome admin-dashboard-only">
+          <div>
+            <p className="section-label">TRANSPORT NETWORK</p>
+            <h2>Welcome back, Admin</h2>
+            <p>Monitor your fleet and manage your student transport network.</p>
+          </div>
+        </section>
+
         <section className="bus-info-card admin-reference-summary-card admin-dashboard-only">
 
           <p className="section-label">
@@ -7809,21 +8074,12 @@ function App() {
 
         <section className="map-card admin-reference-map-card admin-map-page admin-dashboard-only">
 
-          <div
-            style={{
-              width: "100%",
-              minHeight: "350px",
-              position: "relative",
-            }}
-          >
+          <div className="admin-live-map-stage">
 
             <MapContainer
               center={adminMapView.center}
               zoom={adminMapView.zoom}
-              style={{
-                width: "100%",
-                height: "350px",
-              }}
+              style={{ width: "100%", height: "100%" }}
             >
 
               <TileLayer
@@ -7835,59 +8091,150 @@ function App() {
                 storageKey="smart-student-admin-map-view"
               />
 
-              <Marker
-                position={[
-                  17.289612892928957,
-                  76.86886054620065,
-                ]}
-              >
-                <Popup>
-                  <strong>🏫 Shetty Institute of Technology</strong>
-                  <br />
-                  School
-                </Popup>
-              </Marker>
+              <FitMapToPoints points={adminMapData.boundsPoints} />
 
-              {busLocation && (
-
-                <>
-                  <Marker
-                    position={[
-                      busLocation.latitude,
-                      busLocation.longitude,
-                    ]}
+              {adminMapData.routeLayers
+                .filter((route) => route.points.length > 1)
+                .map((route) => (
+                  <Polyline
+                    key={`admin-route-${route.id}`}
+                    positions={route.points}
+                    pathOptions={{
+                      color: route.color,
+                      weight: 4,
+                      opacity: route.active ? 0.85 : 0.4,
+                      dashArray: route.active ? undefined : "7 7",
+                    }}
                   >
-
                     <Popup>
-
-                      <strong>
-                        🚌 Fleet bus
-                      </strong>
-
+                      <strong>{route.name}</strong>
                       <br />
-
-                      Live bus location
-
-                      <br />
-
-                      Status:
-                      {" "}
-                      {busLocation.status}
-
-                      <br />
-
-                      Updated:
-                      {" "}
-                      {busLocation.recorded_at}
-
+                      {route.active ? "Active route" : "Inactive route"}
                     </Popup>
+                  </Polyline>
+                ))}
 
-                  </Marker>
-                </>
+              {adminMapData.stopPoints.map((stop) => (
+                <CircleMarker
+                  key={`admin-stop-${stop.latitude}-${stop.longitude}`}
+                  center={[stop.latitude, stop.longitude]}
+                  radius={4}
+                  pathOptions={{
+                    color: "#ffffff",
+                    weight: 2,
+                    fillColor: "#2563eb",
+                    fillOpacity: 1,
+                  }}
+                >
+                  <Popup>
+                    <strong>{stop.name}</strong>
+                    <br />
+                    {stop.routeNames.join(", ")}
+                  </Popup>
+                </CircleMarker>
+              ))}
 
-              )}
+              {adminMapData.liveBuses.map((bus) => (
+                <Marker
+                  key={`admin-bus-${bus.id}`}
+                  position={[bus.latitude, bus.longitude]}
+                  icon={bus.icon}
+                >
+                  <Tooltip direction="top" offset={[0, -16]}>
+                    {bus.bus_number || `Bus ${bus.id}`}
+                  </Tooltip>
+                  <Popup>
+                    <strong>🚌 {bus.bus_number || `Bus ${bus.id}`}</strong>
+                    <br />
+                    {bus.route_name || "No route assigned"}
+                    <br />
+                    Driver: {bus.driver_name || "Not assigned"}
+                    <br />
+                    Updated: {bus.recorded_at || "Unknown"}
+                  </Popup>
+                </Marker>
+              ))}
 
             </MapContainer>
+
+            <aside
+              className={`admin-live-map-legend ${adminLegendOpen ? "is-open" : ""}`}
+              aria-label="Live map routes and buses"
+            >
+              <button
+                type="button"
+                className="admin-live-map-legend-toggle"
+                aria-expanded={adminLegendOpen}
+                onClick={() => setAdminLegendOpen((open) => !open)}
+              >
+                <span>
+                  Routes {adminMapData.routeLayers.length}
+                  {" · "}
+                  Buses {adminMapData.buses.length}
+                </span>
+                <span aria-hidden="true">{adminLegendOpen ? "−" : "+"}</span>
+              </button>
+
+              {adminLegendOpen && (
+                <div className="admin-live-map-legend-content">
+                  <div className="admin-live-map-legend-section">
+                    <strong>ROUTES ({adminMapData.routeLayers.length})</strong>
+                    {adminMapData.routeLayers.length ? (
+                      adminMapData.routeLayers.map((route) => (
+                        <div className="admin-live-map-legend-row" key={`legend-route-${route.id}`}>
+                          <i
+                            className="admin-live-map-route-swatch"
+                            style={{
+                              borderTopColor: route.color,
+                              borderTopStyle:
+                                route.points.length > 1 && route.active
+                                  ? "solid"
+                                  : "dashed",
+                            }}
+                          />
+                          <span title={route.name}>{route.name}</span>
+                          <small>
+                            {route.stopCount > 1 && route.points.length > 1
+                              ? route.active ? "ACTIVE" : "INACTIVE"
+                              : route.stopCount > 1
+                                ? "ROAD ROUTE UNAVAILABLE"
+                                : route.stopCount === 1 ? "1 STOP" : "NO STOPS"}
+                          </small>
+                        </div>
+                      ))
+                    ) : (
+                      <p>No routes available.</p>
+                    )}
+                  </div>
+
+                  <div className="admin-live-map-legend-section">
+                    <strong>BUSES ({adminMapData.buses.length})</strong>
+                    {adminMapData.buses.length ? (
+                      adminMapData.buses.map((bus) => {
+                        const isLive = adminMapData.liveBuses.some(
+                          (liveBus) => String(liveBus.id) === String(bus.id)
+                        );
+                        return (
+                          <div className="admin-live-map-legend-row" key={`legend-bus-${bus.id}`}>
+                            <span
+                              className={`admin-live-map-bus-status ${isLive ? "is-live" : ""}`}
+                              style={{ "--bus-route-color": bus.routeColor }}
+                              aria-hidden="true"
+                            />
+                            <span title={bus.bus_number}>
+                              {bus.bus_number || `Bus ${bus.id}`}
+                            </span>
+                            <small>{isLive ? "LIVE" : "OFFLINE"}</small>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <p>No buses available.</p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </aside>
 
           </div>
 
@@ -7914,7 +8261,11 @@ function App() {
                   margin: "4px 0 0",
                 }}
               >
-                {busLocationStatus}
+                {adminMapData.liveBuses.length} of {adminBuses.length} buses reporting
+                {" • "}
+                {adminMapData.mappedRouteCount} routes mapped
+                {adminRouteFailures > 0 &&
+                  ` • ${adminRouteFailures} road route${adminRouteFailures === 1 ? "" : "s"} unavailable`}
               </p>
 
             </div>
@@ -7922,12 +8273,12 @@ function App() {
 
             <span
               className={
-                busLocation
+                adminMapData.liveBuses.length
                   ? "attendance-badge present"
                   : "attendance-badge pending"
               }
             >
-              {busLocation ? "LIVE" : "OFFLINE"}
+              {adminMapData.liveBuses.length ? "LIVE" : "OFFLINE"}
             </span>
 
           </div>

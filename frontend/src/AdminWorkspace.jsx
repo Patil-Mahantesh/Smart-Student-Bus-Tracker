@@ -6,6 +6,10 @@ import {
   Polyline,
   TileLayer,
 } from "react-leaflet";
+import {
+  fetchOsrmRoute,
+  osrmRouteToLeafletPositions,
+} from "./roadRouting";
 
 const API_BASE = (
   import.meta.env.VITE_API_BASE_URL ||
@@ -284,6 +288,7 @@ export default function AdminWorkspace({
   const [drivers, setDrivers] = useState([]);
   const [routes, setRoutes] = useState([]);
   const [stops, setStops] = useState([]);
+  const [routeGeometries, setRouteGeometries] = useState({});
   const [parents, setParents] = useState([]);
   const [attendance, setAttendance] = useState([]);
   const [notifications, setNotifications] = useState([]);
@@ -523,6 +528,56 @@ export default function AdminWorkspace({
     reloadVersion,
     attendanceDate,
   ]);
+
+  useEffect(() => {
+    if (
+      selectedMenu !== "live-bus-location" ||
+      !routes.length ||
+      !stops.length
+    ) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    const loadRouteGeometries = async () => {
+      const entries = await Promise.all(
+        routes.map(async (route) => {
+          const points = getRouteCoordinates(route, stops).map(
+            ([latitude, longitude]) => ({ latitude, longitude })
+          );
+          if (points.length < 2) return [String(route.id), []];
+
+          try {
+            const roadRoute = await fetchOsrmRoute(points, {
+              signal: controller.signal,
+            });
+            const positions = osrmRouteToLeafletPositions(roadRoute);
+            if (positions.length < 2) {
+              throw new Error("The routing service returned an empty route.");
+            }
+            return [String(route.id), positions];
+          } catch (routeError) {
+            if (routeError.name === "AbortError") throw routeError;
+            console.error(
+              `Unable to load road route for ${route.route_name || route.id}:`,
+              routeError
+            );
+            return [String(route.id), []];
+          }
+        })
+      );
+
+      setRouteGeometries(Object.fromEntries(entries));
+    };
+
+    loadRouteGeometries().catch((routeError) => {
+      if (routeError.name !== "AbortError") {
+        console.error("Unable to load admin bus-map road routes:", routeError);
+      }
+    });
+
+    return () => controller.abort();
+  }, [routes, selectedMenu, stops]);
 
   // KEEP THE SHARED BUS LOCATION UPDATED
 
@@ -1153,7 +1208,7 @@ export default function AdminWorkspace({
           Number(busLocationDetails.latitude),
           Number(busLocationDetails.longitude),
         ]
-      : [17.289612892928957, 76.86886054620065];
+      : [17.288002, 76.868086];
 
   return (
     <section
@@ -2293,14 +2348,12 @@ export default function AdminWorkspace({
                   url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 />
 
-                {/* Draw each assigned bus route using its route-stop coordinates. */}
+                {/* Draw each assigned bus route along its road geometry. */}
                 {buses
                   .filter((bus) => getBusRouteId(bus) != null)
                   .map((bus) => {
-                    const route = routes.find(
-                      (item) => String(item.id) === String(getBusRouteId(bus))
-                    );
-                    const positions = getRouteCoordinates(route, stops);
+                    const positions =
+                      routeGeometries[String(getBusRouteId(bus))] || [];
                     if (positions.length < 2) return null;
 
                     return (

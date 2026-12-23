@@ -19,6 +19,10 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import {
+  fetchOsrmRoute,
+  osrmRouteToLeafletPositions,
+} from "./roadRouting";
 
 
 // ------------------------------------------------------------
@@ -416,33 +420,17 @@ export default function StopManagement({
     }
 
     const controller = new AbortController();
-    const waypoints = [routeOrigin, ...routeDestinations]
-      .map(({ latitude, longitude }) => `${longitude},${latitude}`)
-      .join(";");
-
     const loadDrivingRoute = async () => {
       try {
-        const response = await fetch(
-          `https://router.project-osrm.org/route/v1/driving/${waypoints}?overview=full&geometries=geojson&steps=false`,
+        const route = await fetchOsrmRoute(
+          [routeOrigin, ...routeDestinations],
           { signal: controller.signal }
         );
-        const data = await response.json();
-
-        if (!response.ok || data.code !== "Ok" || !data.routes?.length) {
-          throw new Error(
-            data.message || "No driving route could be found for these stops."
-          );
+        if (!route) {
+          throw new Error("Add at least two valid locations to route this path.");
         }
 
-        const route = data.routes[0];
-        const positions = route.geometry.coordinates
-          .filter(
-            (coordinate) =>
-              Array.isArray(coordinate) &&
-              Number.isFinite(coordinate[0]) &&
-              Number.isFinite(coordinate[1])
-          )
-          .map(([longitude, latitude]) => [latitude, longitude]);
+        const positions = osrmRouteToLeafletPositions(route);
 
         if (!positions.length) {
           throw new Error("The routing service returned an empty route.");

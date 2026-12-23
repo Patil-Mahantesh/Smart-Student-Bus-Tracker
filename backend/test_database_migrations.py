@@ -83,9 +83,23 @@ class DatabaseMigrationTests(unittest.TestCase):
                 VALUES (?, ?, ?, ?, ?, 'PICKUP', 1)
                 """,
                 [
-                    (route_id, "North stop", 17.31, 76.85, 1),
-                    (route_id, "South stop", 17.32, 76.86, 2),
-                    (route_id, "Inactive stop", 17.33, 76.87, 3),
+                    (
+                        route_id,
+                        "Shetty Institute of Technology",
+                        17.289612892928957,
+                        76.86886054620065,
+                        1,
+                    ),
+                    (route_id, "North stop", 17.31, 76.85, 2),
+                    (route_id, "South stop", 17.32, 76.86, 3),
+                    (
+                        route_id,
+                        "Shetty Institute of Technology",
+                        17.289612892928957,
+                        76.86886054620065,
+                        4,
+                    ),
+                    (route_id, "Inactive stop", 17.33, 76.87, 5),
                 ],
             )
             connection.execute(
@@ -122,8 +136,9 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(active_stops[3]["stop_name"], "Shetty Institute of Technology")
             self.assertEqual(active_stops[3]["stop_type"], "DROP")
             self.assertEqual(stops[4]["stop_name"], "Inactive stop")
-            self.assertAlmostEqual(active_stops[0]["latitude"], 17.289612892928957)
-            self.assertAlmostEqual(active_stops[0]["longitude"], 76.86886054620065)
+            for institution_stop in (active_stops[0], active_stops[3]):
+                self.assertAlmostEqual(institution_stop["latitude"], 17.288002)
+                self.assertAlmostEqual(institution_stop["longitude"], 76.868086)
         finally:
             connection.close()
 

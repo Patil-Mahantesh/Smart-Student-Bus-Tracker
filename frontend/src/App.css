@@ -41,6 +41,7 @@ input {
   display: flex;
   align-items: center;
   justify-content: center;
+  color: #0f172a;
 
   background: linear-gradient(
     135deg,
@@ -78,6 +79,7 @@ input {
 .splash-content h1 {
   margin: 0;
 
+  color: #0f172a;
   font-size: 34px;
   line-height: 1.15;
 }
@@ -85,7 +87,7 @@ input {
 .splash-content p {
   margin-top: 12px;
 
-  color: #6b7280;
+  color: #475569;
   font-size: 15px;
 }
 
@@ -2216,6 +2218,154 @@ main.parent-home.admin-home-root .map-nav-item.active {
   main.parent-home.admin-home-root .map-bottom-nav {
     width: calc(100vw - 20px) !important;
     bottom: 10px !important;
+  }
+}
+
+.admin-live-map-stage {
+  position: relative !important;
+  width: 100% !important;
+  min-height: 0 !important;
+}
+
+.admin-live-map-legend {
+  position: absolute;
+  z-index: 900;
+  top: 12px;
+  right: 12px;
+  width: min(164px, calc(100% - 24px));
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .96);
+  box-shadow: 0 5px 16px rgba(15, 23, 42, .12);
+  box-sizing: border-box;
+}
+
+.admin-live-map-legend.is-open {
+  width: min(188px, calc(100% - 24px));
+}
+
+.admin-live-map-legend-toggle {
+  width: 100%;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 9px;
+  border: 0;
+  background: #fff;
+  color: #40516b;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 800;
+  cursor: pointer;
+  text-align: left;
+}
+
+.admin-live-map-legend-toggle > span:last-child {
+  color: #2563eb;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.admin-live-map-legend-content {
+  max-height: min(168px, calc(100% - 34px));
+  overflow: auto;
+  padding: 0 9px 8px;
+  scrollbar-width: thin;
+}
+
+.admin-live-map-legend-section + .admin-live-map-legend-section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e8edf3;
+}
+
+.admin-live-map-legend-section > strong {
+  display: block;
+  margin-bottom: 3px;
+  color: #64748b;
+  font-size: 8px;
+  font-weight: 850;
+  letter-spacing: .08em;
+}
+
+.admin-live-map-legend-section > p {
+  margin: 0;
+  color: #7b879a;
+  font-size: 10px;
+}
+
+.admin-live-map-legend-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px;
+  min-height: 20px;
+  color: #334155;
+  font-size: 9px;
+}
+
+.admin-live-map-legend-row > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-live-map-legend-row small {
+  color: #8793a5;
+  font-size: 7px;
+  font-weight: 800;
+}
+
+.admin-live-map-route-swatch {
+  width: 14px;
+  border-top: 3px solid;
+}
+
+.admin-live-map-bus-status {
+  width: 9px;
+  height: 9px;
+  justify-self: center;
+  border-radius: 50%;
+  background: var(--bus-route-color, #2563eb);
+  opacity: .5;
+}
+
+.admin-live-map-bus-status.is-live {
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, .14);
+}
+
+.admin-live-bus-marker {
+  border: 0 !important;
+  background: transparent !important;
+}
+
+.admin-live-bus-marker span {
+  position: relative;
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 2px solid var(--bus-route-color, #2563eb);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .24);
+  font-size: 19px;
+  line-height: 1;
+}
+
+@media (max-width: 760px) {
+  .admin-live-map-legend {
+    top: 8px;
+    right: 8px;
+    width: min(156px, calc(100% - 16px));
+  }
+
+  .admin-live-map-legend.is-open {
+    width: min(178px, calc(100% - 16px));
   }
 }
 
@@ -11882,5 +12032,304 @@ main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-clean-cont
 
   .admin-record-assignment {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+/* Admin dashboard layout inspired by the supplied reference; retain the app palette. */
+html:has(main.parent-home.admin-reference-dashboard),
+body:has(main.parent-home.admin-reference-dashboard),
+#root:has(main.parent-home.admin-reference-dashboard) {
+  background: #f4f7fb !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell {
+  display: grid !important;
+  grid-template-columns: 236px minmax(0, 1fr) !important;
+  grid-template-rows: 74px minmax(0, 1fr) !important;
+  box-sizing: border-box !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  min-height: 0 !important;
+  max-height: 100dvh !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 14px !important;
+  background: #fff !important;
+  box-shadow: 0 16px 48px rgba(15, 23, 42, .08) !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-reference-header {
+  position: relative !important;
+  grid-column: 2 !important;
+  grid-row: 1 !important;
+  width: 100% !important;
+  height: 74px !important;
+  min-height: 74px !important;
+  padding: 0 28px !important;
+  border: 0 !important;
+  border-bottom: 1px solid #e7edf4 !important;
+  border-radius: 0 !important;
+  background: #fff !important;
+  box-shadow: none !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-sidebar {
+  position: relative !important;
+  grid-column: 1 !important;
+  grid-row: 1 / 3 !important;
+  width: 236px !important;
+  height: 100% !important;
+  padding: 22px 14px 16px !important;
+  border-right: 1px solid #e7edf4 !important;
+  background: #fff !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) > .admin-clean-content {
+  position: relative !important;
+  grid-column: 2 !important;
+  grid-row: 2 !important;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 280px) !important;
+  grid-template-rows: auto auto minmax(360px, 1fr) !important;
+  grid-auto-rows: max-content !important;
+  align-content: stretch !important;
+  gap: 12px !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 14px 20px 16px !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  background: #f4f7fb !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-dashboard-welcome {
+  grid-column: 1 / -1 !important;
+  margin: 0 !important;
+  padding: 2px 2px 0 !important;
+}
+
+.admin-dashboard-welcome .section-label {
+  margin: 0 0 5px !important;
+  color: #71809a !important;
+  font-size: 9px !important;
+  font-weight: 800 !important;
+  letter-spacing: .1em !important;
+}
+
+.admin-dashboard-welcome h2 {
+  margin: 0 !important;
+  color: #172235 !important;
+  font-size: clamp(22px, 2vw, 29px) !important;
+  font-weight: 800 !important;
+  line-height: 1.2 !important;
+}
+
+.admin-dashboard-welcome p:last-child {
+  margin: 6px 0 0 !important;
+  color: #71809a !important;
+  font-size: 12px !important;
+  line-height: 1.5 !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-summary-card.admin-dashboard-only {
+  position: relative !important;
+  inset: auto !important;
+  grid-column: 1 / -1 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  height: auto !important;
+  margin: 0 !important;
+  padding: 10px 12px !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  background: #fff !important;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, .045) !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-summary-card.admin-dashboard-only .section-label {
+  margin: 0 0 7px !important;
+  color: #71809a !important;
+  font-size: 10px !important;
+  font-weight: 800 !important;
+  letter-spacing: .07em !important;
+  text-transform: uppercase !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-summary-card .bus-info-grid {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 10px !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-summary-card .bus-info-item {
+  min-width: 0 !important;
+  min-height: 56px !important;
+  padding: 8px 10px !important;
+  border: 1px solid #e6ebf2 !important;
+  border-radius: 12px !important;
+  background: #f8fafc !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .map-card.admin-reference-map-card.admin-map-page {
+  position: relative !important;
+  inset: auto !important;
+  grid-column: 1 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 360px !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: 1px solid #e1e7ef !important;
+  border-radius: 16px !important;
+  background: #e8edf4 !important;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, .045) !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access.admin-dashboard-only {
+  position: relative !important;
+  inset: auto !important;
+  grid-column: 2 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  height: fit-content !important;
+  max-height: 100% !important;
+  align-self: start !important;
+  margin: 0 !important;
+  padding: 12px !important;
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  grid-auto-rows: minmax(46px, auto) !important;
+  align-content: start !important;
+  gap: 7px !important;
+  overflow: auto !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  background: #fff !important;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, .045) !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access::before {
+  grid-column: 1 / -1 !important;
+  margin: 0 0 3px !important;
+  text-align: left !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access .action-card {
+  min-height: 46px !important;
+  height: 100% !important;
+  gap: 6px !important;
+  padding: 6px 8px !important;
+  border-color: #e6ebf2 !important;
+  border-radius: 11px !important;
+  background: #fff !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access .action-card > span {
+  width: 27px !important;
+  height: 27px !important;
+  flex: 0 0 27px !important;
+  font-size: 13px !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access .action-card strong {
+  font-size: 9px !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access .action-card p {
+  display: none !important;
+}
+
+main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access .action-card:hover {
+  background: #f7faff !important;
+  border-color: #cbdcff !important;
+}
+
+@media (max-width: 1100px) and (min-width: 761px) {
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) > .admin-clean-content {
+    grid-template-columns: minmax(0, 1fr) minmax(210px, 250px) !important;
+    gap: 10px !important;
+    padding: 12px !important;
+  }
+}
+
+@media (max-width: 850px) and (min-width: 761px) {
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-summary-card .bus-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 760px) {
+  main.parent-home.admin-reference-dashboard.admin-clean-shell {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: 68px auto minmax(0, 1fr) !important;
+    width: 100vw !important;
+    height: 100dvh !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-reference-header {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+    height: 68px !important;
+    min-height: 68px !important;
+    padding: 0 14px !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-sidebar {
+    grid-column: 1 !important;
+    grid-row: 2 !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: 88px !important;
+    padding: 8px 10px !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    overscroll-behavior-x: contain !important;
+    scrollbar-width: none !important;
+    touch-action: pan-x !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-sidebar::-webkit-scrollbar {
+    display: none !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell > .admin-clean-content {
+    grid-column: 1 !important;
+    grid-row: 3 !important;
+    grid-template-rows: none !important;
+    grid-auto-rows: max-content !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 12px !important;
+    padding: 14px !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-dashboard-welcome,
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-summary-card.admin-dashboard-only,
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .map-card.admin-reference-map-card.admin-map-page,
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access.admin-dashboard-only {
+    grid-column: 1 !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-summary-card .bus-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .map-card.admin-reference-map-card.admin-map-page {
+    height: 360px !important;
+    min-height: 320px !important;
+  }
+
+  main.parent-home.admin-reference-dashboard.admin-clean-shell:not(.admin-has-menu) .admin-reference-quick-access.admin-dashboard-only {
+    min-height: 0 !important;
+    height: auto !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 }
